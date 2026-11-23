@@ -10,6 +10,9 @@
  *   发送；失败从失败的那个 part 继续，不重发已成功的 part。
  * - `-2`：记录冷却、保留队首任务，最多再试 `maxRetries` 次；再失败就把错误交给
  *   仍在等待的调用方，并保留「未送达」的事实，绝不静默丢弃。
+ * - **传输失败**：`retryable` 的 `WEIXIN_SEND_FAILED`（超时/网络/429/5xx）再试
+ *   最多 `IM_SEND_ATTEMPTS - 1` 次；每次重试重新占窗口名额并遵守发送间隔，
+ *   业务 `ret` 拒绝与媒体上传失败不在这里重试（决策 2026-11-23-im-send-auto-retry）。
  * - 快速路径：预计能在 `fastWaitMs` 内开始就等真实结果；否则立刻返回
  *   `{ status: 'queued', scheduledAt }`，由队列在后台发送。每次真正等待/发送前
  *   都会滚动重判：入队已超过 fastWait，或本轮计划开始晚于 deadline，就先给回执；
@@ -30,6 +33,7 @@ import type {
 import type { WeixinClock } from './clock.js'
 import { WeixinChannelError } from './errors.js'
 import { SEND_THROTTLE_COOLDOWN_MS, SEND_WINDOW_MAX, SEND_WINDOW_MS, type WeixinSendGuard } from './send-guard.js'
+import { IM_SEND_ATTEMPTS, IM_SEND_RETRY_BASE_DELAY_MS, imSendRetryDelayMs, imSendRetrySleep } from '../send-retry.js'
 
 /** 一轮工具调用最多为真实发送等多久：超时改回「已排队 + 预计时间」。 */
 export const IM_SEND_FAST_WAIT_MS = 10_000
@@ -48,6 +52,11 @@ export interface WeixinSendQueueOptions {
   sendPart: (target: ImTarget, part: OutboundPart) => Promise<string | undefined>
   /** 一个逻辑发送第一次出站前回调一次（输入状态、context_token 告警）。 */
   onJobStart?: (target: ImTarget) => void
+  /**
+   * 传输失败重试的退避等待；缺省真定时器。测试注入即时解析，不把 500/1000ms
+   * 写进墙钟（决策 2026-11-23-im-send-auto-retry）。
+   */
+  retrySleep?: (ms: number) => Promise<void>
   logger?: HostLogger
 }
 
@@ -60,6 +69,8 @@ interface SendJob {
   nextPart: number
   lastMessageId: string | undefined
   throttleRetries: number
+  /** Transient transport retries for the current part; reset after each success. */
+  sendRetries: number
   callerSettled: boolean
   started: boolean
   /** 本任务每个 part 的计划开始时间（全局投影里各占一条）。 */
@@ -77,6 +88,7 @@ export class WeixinSendQueue {
   private readonly maxRetries: number
   private readonly sendPart: WeixinSendQueueOptions['sendPart']
   private readonly onJobStart: WeixinSendQueueOptions['onJobStart']
+  private readonly retrySleep: (ms: number) => Promise<void>
   private readonly logger: HostLogger | undefined
 
   private interval: number
@@ -97,6 +109,7 @@ export class WeixinSendQueue {
     this.maxRetries = options.maxRetries
     this.sendPart = options.sendPart
     this.onJobStart = options.onJobStart
+    this.retrySleep = options.retrySleep ?? imSendRetrySleep
     this.logger = options.logger
   }
 
@@ -196,6 +209,7 @@ export class WeixinSendQueue {
       nextPart: 0,
       lastMessageId: undefined,
       throttleRetries: 0,
+      sendRetries: 0,
       callerSettled: false,
       started: false,
       projectedStarts: planned,
@@ -303,12 +317,24 @@ export class WeixinSendQueue {
         const messageId = await this.sendPart(job.target, job.parts[job.nextPart] as OutboundPart)
         if (messageId !== undefined) job.lastMessageId = messageId
         job.nextPart += 1
+        job.sendRetries = 0
       } catch (error) {
         if (this.stopped) {
           // stop() 已经把这个任务从队列里摘掉并拒绝了调用方；这里只退出循环。
           return
         }
         if (!isThrottleError(error)) {
+          if (error instanceof WeixinChannelError && error.retryable && job.sendRetries < IM_SEND_ATTEMPTS - 1) {
+            job.sendRetries += 1
+            const delayMs = imSendRetryDelayMs(IM_SEND_RETRY_BASE_DELAY_MS, job.sendRetries)
+            const part = job.parts[job.nextPart] as OutboundPart
+            this.logger?.warn?.(
+              `dsh-soulmojito im weixin/${this.accountId}: send part ${part.index + 1}/${part.total} failed transiently; `
+                + `retrying after backoff and pacing (attempt ${job.sendRetries + 1}/${IM_SEND_ATTEMPTS})`,
+            )
+            await this.retrySleep(delayMs)
+            continue
+          }
           this.dropJob(job, error)
           return
         }

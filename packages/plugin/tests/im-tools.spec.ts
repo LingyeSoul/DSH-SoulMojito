@@ -381,11 +381,13 @@ describe('im_send', () => {
     const send = list.find((entry) => entry.name === 'im_send')
     expect(send?.description).toContain('msg=')
     expect(send?.description).toContain('replyTo')
-    // 排队回执与冷却失败语义必须在描述里：模型不能把 queued 当已送达，
-    // 也不能在 WEIXIN_THROTTLED 之后继续本轮重试。
+    // 排队回执与自动重试语义必须在描述里：模型不能把 queued 当已送达，
+    // 也不能在插件重试后继续重发同一条消息。
     expect(send?.description).toContain('scheduledAt')
     expect(send?.description).toContain('im_time')
-    expect(send?.description).toContain('WEIXIN_THROTTLED')
+    expect(send?.description).toContain('bounded backoff')
+    expect(send?.description).toContain('do not resend the same message')
+    expect(send?.description).not.toContain('WEIXIN_THROTTLED')
   })
 
   it('rejects an omitted peer with the zero-binding error and an unknown alias with its own error', async () => {

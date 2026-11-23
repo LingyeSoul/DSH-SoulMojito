@@ -292,6 +292,7 @@ function channelHarness(options: HarnessOptions): Harness {
     longPollTimeoutMs: 50,
     typingEnabled: options.typingEnabled ?? false,
     sendIntervalMs: options.sendIntervalMs ?? 0,
+    sendRetrySleep: async () => {},
   })
   return {
     channel,
@@ -1044,6 +1045,32 @@ describe('weixin outbound', () => {
     }
   })
 
+  it('retries a transient sendmessage failure inside the plugin and delivers once', async () => {
+    const stub = await startStub(defaultReply)
+    let sendCalls = 0
+    stub.setHandler((request) => {
+      if (request.path === '/ilink/bot/getupdates') {
+        return { json: { ret: 0, msgs: [], get_updates_buf: '', longpolling_timeout_ms: 1_000 } }
+      }
+      if (request.path === '/ilink/bot/sendmessage') {
+        sendCalls += 1
+        if (sendCalls === 1) return { status: 503, text: 'synthetic upstream unavailable' }
+      }
+      return defaultReply(request)
+    })
+    const harness = channelHarness({ baseUrl: stub.baseUrl, clock: fixedClock(NOW) })
+    try {
+      await harness.channel.start(harness.signal)
+      const receipt = await harness.channel.send(privateTarget(), [textPart('重试后送达', 0, 1)])
+      expect(receipt).toMatchObject({ parts: 1, messageId: 'synthetic-server-message' })
+      // 模型没有参与：第一次 503 由队列自己退避重试，第二次成功。
+      expect(sendCalls).toBe(2)
+    } finally {
+      await harness.stop()
+      await stub.close()
+    }
+  })
+
   it('surfaces a failed part instead of pretending the reply went out', async () => {
     const stub = await startStub(defaultReply)
     stub.setHandler((request) => {
@@ -1053,21 +1080,33 @@ describe('weixin outbound', () => {
       return defaultReply(request)
     })
     const harness = channelHarness({ baseUrl: stub.baseUrl, clock: fixedClock(NOW) })
+    let sendCalls = 0
     try {
       await harness.channel.start(harness.signal)
       stub.setHandler((request) => {
-        if (request.path === '/ilink/bot/sendmessage') return { status: 500, text: 'synthetic upstream failure' }
+        if (request.path === '/ilink/bot/sendmessage') {
+          sendCalls += 1
+          return { status: 500, text: 'synthetic upstream failure' }
+        }
         return defaultReply(request)
       })
       await expect(harness.channel.send(privateTarget(), [textPart('发不出去', 0, 1)]))
         .rejects.toMatchObject({ code: 'WEIXIN_SEND_FAILED', message: expect.stringContaining('part 1/1') })
+      // 3 次尝试（首次 + 2 次退避重试）全部失败后才交给调用方。
+      expect(sendCalls).toBe(3)
 
+      sendCalls = 0
       stub.setHandler((request) => {
-        if (request.path === '/ilink/bot/sendmessage') return { json: { ret: -1, errmsg: 'synthetic business failure' } }
+        if (request.path === '/ilink/bot/sendmessage') {
+          sendCalls += 1
+          return { json: { ret: -1, errmsg: 'synthetic business failure' } }
+        }
         return defaultReply(request)
       })
       await expect(harness.channel.send(privateTarget(), [textPart('业务失败', 0, 1)]))
         .rejects.toMatchObject({ code: 'WEIXIN_SEND_FAILED', message: expect.stringContaining('ret/errcode -1') })
+      // 业务拒绝是确定性失败，不占用重试次数。
+      expect(sendCalls).toBe(1)
     } finally {
       await harness.stop()
       await stub.close()

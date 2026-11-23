@@ -16183,7 +16183,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("9ca0709") : void 0;
+  const commit = true ? normalizeCommit("5bbdcad") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
@@ -41966,7 +41966,7 @@ function createImTools(deps) {
         }))
       };
     }),
-    tool("im_send", 'Send one message to an IM peer that is bound to this session. Use it to reply when an IM message has been relayed into this session. Send text, a media item, or a media item with a caption. Each relay header carries msg=<ref> (with the receive time); replyTo is optional, usually omitted, and citing that ref anchors the reply to that exact message (and its peer). Omit peer only when exactly one peer is bound; when several peers are bound, pass the alias from im_identity because there is no deterministic target otherwise \u2014 replyTo is the only exception, since the ref already names its peer. Text is trimmed and capped at 4000 characters. Media is read from an absolute local path (preferred) or an http(s) URL for image/video. Cross-session sending is forbidden: an alias or replyTo outside this session is rejected. The result can be a queued receipt (status "queued" with scheduledAt) when the channel paces a burst (WeChat): report that scheduled time as not yet delivered instead of claiming success, and check im_time for the next allowed send, any cooldown and the queue depth; a thrown WEIXIN_THROTTLED means the plugin already retried once after the cooldown and gave up, so do not retry in the same turn.', {
+    tool("im_send", 'Send one message to an IM peer that is bound to this session. Use it to reply when an IM message has been relayed into this session. Send text, a media item, or a media item with a caption. Each relay header carries msg=<ref> (with the receive time); replyTo is optional, usually omitted, and citing that ref anchors the reply to that exact message (and its peer). Omit peer only when exactly one peer is bound; when several peers are bound, pass the alias from im_identity because there is no deterministic target otherwise \u2014 replyTo is the only exception, since the ref already names its peer. Text is trimmed and capped at 4000 characters. Media is read from an absolute local path (preferred) or an http(s) URL for image/video. Cross-session sending is forbidden: an alias or replyTo outside this session is rejected. The plugin retries transient transport failures with bounded backoff and manages the WeChat burst queue/cooldown; do not resend the same message just because im_send threw. A queued receipt (status "queued" with scheduledAt) means the message is still pending: report that scheduled time as not yet delivered instead of claiming success, and check im_time for the next allowed send, any cooldown and the queue depth. A thrown error that survives the plugin retries means the send did not complete (earlier parts may already have been delivered): say so once and do not retry it in the same turn.', {
       text: { type: "string", description: "Message text, 1-4000 characters after trimming. Optional when media is attached; then it becomes the caption." },
       peer: { type: "string", description: "Target peer alias from im_identity; required when this session has more than one binding." },
       replyTo: { type: "string", description: "Optional message ref from a relay header (msg=...): anchors this reply to that exact message and its peer. The ref alone may pick the peer; normally omit." },
@@ -53692,6 +53692,30 @@ function isValidReceivedCloseCode(code) {
   return code >= 3e3 && code <= 4999;
 }
 
+// packages/plugin/src/im/send-retry.ts
+var IM_SEND_ATTEMPTS = 3;
+var IM_SEND_RETRY_BASE_DELAY_MS = 500;
+function imSendRetryDelayMs(baseDelayMs, failedAttempt) {
+  return baseDelayMs * 2 ** Math.max(0, failedAttempt - 1);
+}
+async function withImSendRetry(options) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await options.run();
+    } catch (error) {
+      if (attempt >= options.attempts || !options.isRetryable(error)) throw error;
+      const delayMs = imSendRetryDelayMs(options.baseDelayMs, attempt);
+      options.onRetry(error, attempt, delayMs);
+      await options.sleep(delayMs);
+    }
+  }
+}
+function imSendRetrySleep(ms) {
+  return new Promise((resolve11) => {
+    setTimeout(resolve11, ms);
+  });
+}
+
 // packages/plugin/src/im/onebot/server.ts
 var REQUEST_TIMEOUT_MS2 = 1e4;
 var WEBHOOK_BODY_LIMIT = 256 * 1024;
@@ -53700,11 +53724,15 @@ var ONEBOT_MEDIA_TIMEOUT_MS = 2e4;
 var OneBotError = class extends Error {
   code;
   constructor(code, message, options) {
-    super(message, options);
+    super(message, options?.cause === void 0 ? void 0 : { cause: options.cause });
     this.name = "OneBotError";
     this.code = code;
   }
 };
+function isRetryableOneBotSendFailure(error) {
+  if (!(error instanceof OneBotError)) return false;
+  return error.code === "ONEBOT_TIMEOUT" || error.code === "ONEBOT_CLOSED" || error.code === "ONEBOT_NO_CONNECTION";
+}
 var OneBotChannel = class {
   channel = "onebot";
   accountId;
@@ -53714,6 +53742,7 @@ var OneBotChannel = class {
   now;
   logger;
   media;
+  sendRetrySleep;
   connections = /* @__PURE__ */ new Map();
   /** 账号级入站 FIFO 链尾：webhook 与反向 WS 共用一个账号的到达顺序。 */
   inboundTail = Promise.resolve();
@@ -53736,6 +53765,7 @@ var OneBotChannel = class {
     this.now = options.now;
     this.logger = options.logger;
     this.media = options.media;
+    this.sendRetrySleep = options.sendRetrySleep ?? imSendRetrySleep;
   }
   /** 反向 WS 只登记「等待连接」，不发任何网络请求；连接由 upgrade 路由送进来。 */
   async start(signal) {
@@ -53802,7 +53832,27 @@ var OneBotChannel = class {
     let messageId;
     for (const part of parts) {
       const call = this.sendCallOf(target, part);
-      const response = await this.call(live, call.action, call.params);
+      const response = await withImSendRetry({
+        attempts: IM_SEND_ATTEMPTS,
+        baseDelayMs: IM_SEND_RETRY_BASE_DELAY_MS,
+        run: () => {
+          const current = live.closed ? this.sendConnection() : live;
+          if (current === void 0) {
+            throw new OneBotError(
+              "ONEBOT_NO_CONNECTION",
+              `onebot account '${this.accountId}' has no onebot connection; the upstream must connect before replies can be delivered`
+            );
+          }
+          return this.call(current, call.action, call.params);
+        },
+        isRetryable: (error) => isRetryableOneBotSendFailure(error),
+        sleep: this.sendRetrySleep,
+        onRetry: (error, failedAttempt, delayMs) => {
+          this.logger?.warn?.(
+            `dsh-soulmojito im onebot/${this.accountId}: action '${call.action}' part ${part.index + 1}/${part.total} failed transiently; retrying in ${delayMs}ms (attempt ${failedAttempt + 1}/${IM_SEND_ATTEMPTS}): ${messageOf9(error)}`
+          );
+        }
+      });
       if (response.status !== "ok") {
         throw new OneBotError(
           "ONEBOT_API_FAILED",
@@ -54867,6 +54917,68 @@ function nonEmpty(value) {
   return trimmed === "" ? void 0 : trimmed;
 }
 
+// packages/plugin/src/im/qq/errors.ts
+var QQChannelError = class extends Error {
+  code;
+  /** True for a platform-call failure worth retrying; validation errors stay false. */
+  retryable;
+  constructor(code, message, options) {
+    super(message, options?.cause === void 0 ? void 0 : { cause: options.cause });
+    this.name = "QQChannelError";
+    this.code = code;
+    this.retryable = options?.retryable === true;
+  }
+};
+
+// packages/plugin/src/im/qq/outbound-media.ts
+function nonEmpty2(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed === "" ? void 0 : trimmed;
+}
+function mediaSourceOf(part) {
+  const localPath = nonEmpty2(part.localPath);
+  if (localPath !== void 0) return { localPath };
+  const url = nonEmpty2(part.url);
+  if (url === void 0) {
+    throw new QQChannelError(
+      "QQ_SEND_FAILED",
+      `qq ${part.kind} part ${part.index + 1}/${part.total} carries neither localPath nor url`
+    );
+  }
+  if (part.kind !== "image" && part.kind !== "video") {
+    throw new QQChannelError(
+      "QQ_SEND_FAILED",
+      `qq ${part.kind} parts must be sent from a local file; this adapter never downloads remote urls`
+    );
+  }
+  return { url };
+}
+async function qqSendMedia(bot, reply, part, source) {
+  switch (part.kind) {
+    case "image":
+      if (bot.sendImage === void 0) throw qqMissingMediaMethod("sendImage");
+      return await bot.sendImage(reply, source);
+    case "video":
+      if (bot.sendVideo === void 0) throw qqMissingMediaMethod("sendVideo");
+      return await bot.sendVideo(reply, source);
+    case "voice":
+      if (bot.sendVoice === void 0) throw qqMissingMediaMethod("sendVoice");
+      return await bot.sendVoice(reply, source);
+    case "file": {
+      if (bot.sendFile === void 0) throw qqMissingMediaMethod("sendFile");
+      const name2 = nonEmpty2(part.name);
+      return await bot.sendFile(reply, source, name2 === void 0 ? {} : { fileName: name2 });
+    }
+  }
+}
+function qqMissingMediaMethod(method) {
+  return new QQChannelError(
+    "QQ_SEND_FAILED",
+    `this qqbot-nodejs build exposes no ${method}(); reinstall the runtime from the IM panel`
+  );
+}
+
 // packages/plugin/src/im/qq/start-retry.ts
 var QQ_START_ATTEMPTS = 3;
 var QQ_START_RETRY_BASE_DELAY_MS = 1e3;
@@ -54903,11 +55015,11 @@ function qqMediaOfAttachments(attachments) {
 }
 function qqMediaRefOf(attachment) {
   const kind = qqMediaKindOf(attachment.content_type);
-  const url = kind === "voice" ? nonEmpty2(attachment.voice_wav_url) ?? nonEmpty2(attachment.url) : nonEmpty2(attachment.url);
+  const url = kind === "voice" ? nonEmpty3(attachment.voice_wav_url) ?? nonEmpty3(attachment.url) : nonEmpty3(attachment.url);
   if (url === void 0) return void 0;
-  const name2 = nonEmpty2(attachment.filename);
+  const name2 = nonEmpty3(attachment.filename);
   const size = typeof attachment.size === "number" && Number.isFinite(attachment.size) && attachment.size >= 0 ? Math.round(attachment.size) : void 0;
-  const transcript = nonEmpty2(attachment.asr_refer_text);
+  const transcript = nonEmpty3(attachment.asr_refer_text);
   return {
     kind,
     url,
@@ -54919,7 +55031,7 @@ function qqMediaRefOf(attachment) {
 function qqTranscriptsOf(attachments) {
   const lines = [];
   for (const attachment of attachments) {
-    const text = nonEmpty2(attachment.asr_refer_text);
+    const text = nonEmpty3(attachment.asr_refer_text);
     if (text !== void 0) lines.push(text);
   }
   return lines.join("\n");
@@ -54931,7 +55043,7 @@ function qqMediaKindOf(contentType) {
   if (type.startsWith("audio/") || type.startsWith("voice/") || type === "voice") return "voice";
   return "file";
 }
-function nonEmpty2(value) {
+function nonEmpty3(value) {
   if (typeof value !== "string") return void 0;
   const trimmed = value.trim();
   return trimmed === "" ? void 0 : trimmed;
@@ -54944,14 +55056,6 @@ var QQ_MEDIA_TIMEOUT_MS = 2e4;
 var OPENID_LABEL_LENGTH = 8;
 var QQ_FALLBACK_DEDUPE_BUCKET_MS = 10 * 60 * 1e3;
 var PASSIVE_USAGE_ENTRIES = 200;
-var QQChannelError = class extends Error {
-  code;
-  constructor(code, message, options) {
-    super(message, options);
-    this.name = "QQChannelError";
-    this.code = code;
-  }
-};
 function createStartupGate() {
   let resolveGate;
   let rejectGate;
@@ -54986,6 +55090,7 @@ var QQChannel = class {
   now;
   logger;
   retrySleep;
+  sendRetrySleep;
   bot;
   ready;
   starting = false;
@@ -55015,6 +55120,7 @@ var QQChannel = class {
     this.now = options.now;
     this.logger = options.logger;
     this.retrySleep = options.retrySleep ?? qqStartRetrySleep;
+    this.sendRetrySleep = options.sendRetrySleep ?? imSendRetrySleep;
   }
   async start(signal) {
     if (this.bot !== void 0 || this.startInFlight) return;
@@ -55173,36 +55279,68 @@ var QQChannel = class {
    * 单条发送失败必须上抛：静默吞掉会让「模型答了但用户没收到」变成不可见的故障。
    * markdown 能力是账号级配置：没有该能力的机器人发 msg_type=2 会被平台拒绝，
    * 因此降级到 `sendText` 而不是让整轮回复失败（审查 P1-4）。
+   *
+   * 传输失败在这里有界重试（决策 2026-11-23-im-send-auto-retry）：已经成功的
+   * part 不会重发，重试只覆盖当前这一条。
    */
   async sendTextPart(bot, reply, target, text, index, total) {
-    try {
-      const sent = this.markdownSupport ? await bot.sendMarkdown(reply, text) : await bot.sendText(reply, text);
-      return nonEmpty3(sent.id);
-    } catch (error) {
-      throw new QQChannelError(
-        "QQ_SEND_FAILED",
-        `qq send part ${index + 1}/${total} to ${this.peerLabel(target)} failed: ${messageOf11(error)}`,
-        { cause: error }
-      );
-    }
+    return withImSendRetry({
+      attempts: IM_SEND_ATTEMPTS,
+      baseDelayMs: IM_SEND_RETRY_BASE_DELAY_MS,
+      run: async () => {
+        try {
+          const sent = this.markdownSupport ? await bot.sendMarkdown(reply, text) : await bot.sendText(reply, text);
+          return nonEmpty2(sent.id);
+        } catch (error) {
+          throw new QQChannelError(
+            "QQ_SEND_FAILED",
+            `qq send part ${index + 1}/${total} to ${this.peerLabel(target)} failed: ${messageOf11(error)}`,
+            { cause: error, retryable: true }
+          );
+        }
+      },
+      isRetryable: (error) => error instanceof QQChannelError && error.retryable,
+      sleep: this.sendRetrySleep,
+      onRetry: (error, failedAttempt, delayMs) => {
+        this.noteSendRetry("text", target, index, total, failedAttempt, delayMs, error);
+      }
+    });
   }
   /**
    * 媒体发送：源与落点先解析，再按 kind 调 SDK 的便捷方法。缺方法/缺源是
-   * 可操作错误（QQChannelError 原样上抛），平台拒绝才是 QQ_SEND_FAILED 包装。
+   * 可操作错误（QQChannelError 原样上抛，不重试），平台拒绝才是 QQ_SEND_FAILED
+   * 包装并交给有界重试。
    */
   async sendMediaPart(bot, reply, target, part) {
     const source = mediaSourceOf(part);
-    try {
-      const sent = await qqSendMedia(bot, reply, part, source);
-      return nonEmpty3(sent.message?.id);
-    } catch (error) {
-      if (error instanceof QQChannelError) throw error;
-      throw new QQChannelError(
-        "QQ_SEND_FAILED",
-        `qq send ${part.kind} part ${part.index + 1}/${part.total} to ${this.peerLabel(target)} failed: ${messageOf11(error)}`,
-        { cause: error }
-      );
-    }
+    return withImSendRetry({
+      attempts: IM_SEND_ATTEMPTS,
+      baseDelayMs: IM_SEND_RETRY_BASE_DELAY_MS,
+      run: async () => {
+        try {
+          const sent = await qqSendMedia(bot, reply, part, source);
+          return nonEmpty2(sent.message?.id);
+        } catch (error) {
+          if (error instanceof QQChannelError) throw error;
+          throw new QQChannelError(
+            "QQ_SEND_FAILED",
+            `qq send ${part.kind} part ${part.index + 1}/${part.total} to ${this.peerLabel(target)} failed: ${messageOf11(error)}`,
+            { cause: error, retryable: true }
+          );
+        }
+      },
+      isRetryable: (error) => error instanceof QQChannelError && error.retryable,
+      sleep: this.sendRetrySleep,
+      onRetry: (error, failedAttempt, delayMs) => {
+        this.noteSendRetry(part.kind, target, part.index, part.total, failedAttempt, delayMs, error);
+      }
+    });
+  }
+  /** 重试必须留痕：模型不再负责重发，排障只能靠这条日志。 */
+  noteSendRetry(kind, target, index, total, failedAttempt, delayMs, error) {
+    this.logger?.warn?.(
+      `dsh-soulmojito im qq/${this.accountId}: send ${kind} part ${index + 1}/${total} to ${this.peerLabel(target)} failed transiently; retrying in ${delayMs}ms (attempt ${failedAttempt + 1}/${IM_SEND_ATTEMPTS}): ${messageOf11(error)}`
+    );
   }
   /** 日志里的对端标签：openid 不进日志环/面板，只出现稳定 alias。 */
   peerLabel(target) {
@@ -55313,9 +55451,9 @@ var QQChannel = class {
       throw new QQChannelError("QQ_BAD_MESSAGE", `qq account '${this.accountId}' got a message with an empty replyTarget.targetId`);
     }
     const scope = replyTarget.scope === "group" ? "group" : "private";
-    const senderId = nonEmpty3(msg.senderId) ?? peerId;
-    const senderName = nonEmpty3(msg.senderName) ?? openidLabel(senderId);
-    const messageId = nonEmpty3(msg.messageId);
+    const senderId = nonEmpty2(msg.senderId) ?? peerId;
+    const senderName = nonEmpty2(msg.senderName) ?? openidLabel(senderId);
+    const messageId = nonEmpty2(msg.messageId);
     const receivedAt = this.now();
     const platformAt = platformAtOf2(msg.timestamp);
     const attachments = qqAttachmentsOf(msg);
@@ -55359,48 +55497,6 @@ function replyTargetOf(target) {
     ...target.replyTo === void 0 ? {} : { msgId: target.replyTo }
   };
 }
-function mediaSourceOf(part) {
-  const localPath = nonEmpty3(part.localPath);
-  if (localPath !== void 0) return { localPath };
-  const url = nonEmpty3(part.url);
-  if (url === void 0) {
-    throw new QQChannelError(
-      "QQ_SEND_FAILED",
-      `qq ${part.kind} part ${part.index + 1}/${part.total} carries neither localPath nor url`
-    );
-  }
-  if (part.kind !== "image" && part.kind !== "video") {
-    throw new QQChannelError(
-      "QQ_SEND_FAILED",
-      `qq ${part.kind} parts must be sent from a local file; this adapter never downloads remote urls`
-    );
-  }
-  return { url };
-}
-async function qqSendMedia(bot, reply, part, source) {
-  switch (part.kind) {
-    case "image":
-      if (bot.sendImage === void 0) throw qqMissingMediaMethod("sendImage");
-      return await bot.sendImage(reply, source);
-    case "video":
-      if (bot.sendVideo === void 0) throw qqMissingMediaMethod("sendVideo");
-      return await bot.sendVideo(reply, source);
-    case "voice":
-      if (bot.sendVoice === void 0) throw qqMissingMediaMethod("sendVoice");
-      return await bot.sendVoice(reply, source);
-    case "file": {
-      if (bot.sendFile === void 0) throw qqMissingMediaMethod("sendFile");
-      const name2 = nonEmpty3(part.name);
-      return await bot.sendFile(reply, source, name2 === void 0 ? {} : { fileName: name2 });
-    }
-  }
-}
-function qqMissingMediaMethod(method) {
-  return new QQChannelError(
-    "QQ_SEND_FAILED",
-    `this qqbot-nodejs build exposes no ${method}(); reinstall the runtime from the IM panel`
-  );
-}
 function requireSecret(secret, key, accountId) {
   const value = secret[key];
   if (typeof value !== "string" || value.trim() === "") {
@@ -55420,13 +55516,8 @@ function platformAtOf2(timestamp2) {
   if (value < 1e11) return Math.round(value * 1e3);
   return value;
 }
-function nonEmpty3(value) {
-  if (typeof value !== "string") return void 0;
-  const trimmed = value.trim();
-  return trimmed === "" ? void 0 : trimmed;
-}
 function fallbackDedupeId(input) {
-  const platformTimestamp = nonEmpty3(input.timestamp) ?? `bucket-${Math.floor(input.receivedAt / QQ_FALLBACK_DEDUPE_BUCKET_MS)}`;
+  const platformTimestamp = nonEmpty2(input.timestamp) ?? `bucket-${Math.floor(input.receivedAt / QQ_FALLBACK_DEDUPE_BUCKET_MS)}`;
   const canonical = JSON.stringify([
     input.senderId,
     input.content,
@@ -55439,12 +55530,12 @@ function attachmentIdentityOf(attachment) {
   const size = attachment.size;
   const usableSize = typeof size === "number" && Number.isFinite(size) && size >= 0 ? Math.round(size) : null;
   return [
-    nonEmpty3(attachment.content_type) ?? null,
-    nonEmpty3(attachment.url) ?? null,
-    nonEmpty3(attachment.filename) ?? null,
+    nonEmpty2(attachment.content_type) ?? null,
+    nonEmpty2(attachment.url) ?? null,
+    nonEmpty2(attachment.filename) ?? null,
     usableSize,
-    nonEmpty3(attachment.voice_wav_url) ?? null,
-    nonEmpty3(attachment.asr_refer_text) ?? null
+    nonEmpty2(attachment.voice_wav_url) ?? null,
+    nonEmpty2(attachment.asr_refer_text) ?? null
   ];
 }
 function describeDisconnect(event) {
@@ -56872,10 +56963,13 @@ function messageOf13(error) {
 // packages/plugin/src/im/weixin/errors.ts
 var WeixinChannelError = class extends Error {
   code;
+  /** True only for transient transport failures that the send queue may retry. */
+  retryable;
   constructor(code, message, options) {
-    super(message, options);
+    super(message, options?.cause === void 0 ? void 0 : { cause: options.cause });
     this.name = "WeixinChannelError";
     this.code = code;
+    this.retryable = options?.retryable === true;
   }
 };
 
@@ -57023,386 +57117,6 @@ var WeixinSendGuard = class {
 };
 function isIlinkThrottle(error) {
   return error instanceof WeixinApiError && error.retcode === ILINK_RETCODE_ERROR;
-}
-
-// packages/plugin/src/im/weixin/send-queue.ts
-var IM_SEND_FAST_WAIT_MS = 1e4;
-var WEIXIN_SEND_MAX_RETRIES = 1;
-var WeixinSendQueue = class {
-  accountId;
-  clock;
-  guard;
-  fastWaitMs;
-  maxRetries;
-  sendPart;
-  onJobStart;
-  logger;
-  interval;
-  jobs = [];
-  /** 所有待执行 part 的计划开始时间（升序），用于算窗口与 nextSendAt。 */
-  projectedStarts = [];
-  lastSendAt;
-  stopped = false;
-  stopController = new AbortController();
-  loopPromise;
-  constructor(options) {
-    this.accountId = options.accountId;
-    this.clock = options.clock;
-    this.guard = options.guard;
-    this.interval = options.intervalMs;
-    this.fastWaitMs = options.fastWaitMs;
-    this.maxRetries = options.maxRetries;
-    this.sendPart = options.sendPart;
-    this.onJobStart = options.onJobStart;
-    this.logger = options.logger;
-  }
-  /** 通道 start：stop 过的队列可以重新启用（账号重连走同一实例时）。 */
-  start() {
-    if (!this.stopped) return;
-    this.stopped = false;
-    this.stopController = new AbortController();
-  }
-  /** 面板改了间隔：后续入队与下一次等待按新值；已在等的任务保留原计划时间。 */
-  setIntervalMs(value) {
-    this.interval = value;
-  }
-  /**
-   * 入队一个逻辑发送。返回的 promise 要么给真实回执，要么给排队回执；
-   * 已排队任务在后台继续，不会因为调用方离开而停。
-   */
-  enqueue(target, parts) {
-    const now = this.clock.now();
-    if (this.stopped) {
-      return Promise.reject(new WeixinChannelError(
-        "WEIXIN_CLOSED",
-        `weixin account '${this.accountId}' is not running; replies can only be delivered while polling is active`
-      ));
-    }
-    if (parts.length === 0) return Promise.resolve({ parts: 0, at: now });
-    const job = this.createJob(target, parts, now);
-    this.jobs.push(job);
-    this.wake();
-    if (job.scheduledAt - now > this.fastWaitMs) this.settleQueued(job, job.scheduledAt);
-    return job.promise;
-  }
-  /** 取消挂起的等待并拒绝所有未结算任务；幂等。 */
-  async stop() {
-    if (this.stopped) return;
-    this.stopped = true;
-    this.stopController.abort();
-    const error = new WeixinChannelError(
-      "WEIXIN_CLOSED",
-      `weixin account '${this.accountId}' stopped; queued messages were not delivered`
-    );
-    for (const job of this.jobs.splice(0)) {
-      this.releaseJobProjection(job);
-      if (job.callerSettled) {
-        this.logger?.warn?.(
-          `dsh-soulmojito im weixin/${this.accountId}: a queued send was dropped because the channel stopped before it could retry (the caller already had a queued receipt)`
-        );
-        continue;
-      }
-      job.callerSettled = true;
-      job.reject(error);
-    }
-    this.projectedStarts = [];
-    await this.loopPromise?.catch(() => {
-    });
-  }
-  /** 出站节奏投影；从注入的时钟取「现在」，测试与面板看到的是同一事实。 */
-  status() {
-    const now = this.clock.now();
-    const throttleUntil = this.guard.throttleUntil();
-    if (this.stopped) return { allowedNow: false, queueDepth: 0 };
-    const queueHead = this.projectedStarts.length === 0 ? now : Math.max(now, this.projectedStarts[0] ?? now);
-    const lastSendFloor = this.lastSendAt === void 0 ? now : this.lastSendAt + this.interval;
-    let at = Math.max(now, queueHead, lastSendFloor, throttleUntil ?? 0);
-    at = Math.max(at, this.guard.nextWindowSlotAt(at));
-    at = this.nextWindowAwareAt(at, this.projectedStarts);
-    const allowedNow = this.jobs.length === 0 && at <= now;
-    return {
-      allowedNow,
-      ...allowedNow ? {} : { nextSendAt: at },
-      ...throttleUntil !== void 0 && throttleUntil > now ? { throttleUntil } : {},
-      queueDepth: this.jobs.length
-    };
-  }
-  createJob(target, parts, now) {
-    const planned = this.planParts(parts.length, now);
-    let resolveJob = () => {
-    };
-    let rejectJob = () => {
-    };
-    const promise = new Promise((resolve11, reject2) => {
-      resolveJob = resolve11;
-      rejectJob = reject2;
-    });
-    return {
-      target,
-      parts,
-      enqueuedAt: now,
-      scheduledAt: planned[0] ?? now,
-      nextPart: 0,
-      lastMessageId: void 0,
-      throttleRetries: 0,
-      callerSettled: false,
-      started: false,
-      projectedStarts: planned,
-      resolve: resolveJob,
-      reject: rejectJob,
-      promise
-    };
-  }
-  /** 规划 `count` 个 part 的开始时间：间隔 + 窗口额度，逐条投影。 */
-  planParts(count, now) {
-    let at = Math.max(
-      now,
-      this.lastSendAt === void 0 ? now : this.lastSendAt + this.interval,
-      this.projectedStarts.length === 0 ? now : (this.projectedStarts.at(-1) ?? now) + this.interval,
-      this.guard.throttleUntil() ?? 0
-    );
-    const planned = [];
-    for (let index = 0; index < count; index += 1) {
-      at = Math.max(at, this.guard.nextWindowSlotAt(at));
-      at = this.nextWindowAwareAt(at, this.projectedStarts);
-      planned.push(at);
-      this.projectedStarts.push(at);
-      this.projectedStarts.sort((left, right) => left - right);
-      at += this.interval;
-    }
-    return planned;
-  }
-  /**
-   * 在 `at` 之后找第一个「30s 窗口里不足 5 条」的时刻。candidates 是已排定但
-   * 还没发出的 part 开始时间；窗口里的第 5 条必须过期才有空位（严格 `<`，
-   * 与 guard 的 `now - at < SEND_WINDOW_MS` 同口径）。
-   */
-  nextWindowAwareAt(at, candidates) {
-    let candidate = at;
-    for (; ; ) {
-      const inWindow = [];
-      for (const start of candidates) {
-        if (start <= candidate && candidate - start < SEND_WINDOW_MS) inWindow.push(start);
-      }
-      if (inWindow.length < SEND_WINDOW_MAX) return candidate;
-      inWindow.sort((left, right) => left - right);
-      candidate = Math.max(candidate, (inWindow[0] ?? candidate) + SEND_WINDOW_MS);
-    }
-  }
-  wake() {
-    if (this.stopped || this.loopPromise !== void 0 || this.jobs.length === 0) return;
-    this.loopPromise = this.runLoop().catch((error) => {
-      this.logger?.warn?.(
-        `dsh-soulmojito im weixin/${this.accountId}: the outbound queue loop stopped: ${messageOf14(error)}`
-      );
-    }).finally(() => {
-      this.loopPromise = void 0;
-      if (!this.stopped && this.jobs.length > 0) this.wake();
-    });
-  }
-  async runLoop() {
-    while (!this.stopped) {
-      const job = this.jobs[0];
-      if (job === void 0) return;
-      await this.runJob(job);
-    }
-  }
-  /** 跑完一个逻辑发送（含等待、占位、`-2` 重试）；结束时该任务必然已出队。 */
-  async runJob(job) {
-    while (job.nextPart < job.parts.length) {
-      if (this.stopped) return;
-      const at = this.nextPartStart(job);
-      this.settleIfFastWaitExceeded(job, at);
-      await this.sleepUntil(at);
-      if (this.stopped) return;
-      try {
-        this.guard.reserveSlot();
-      } catch (error) {
-        if (error instanceof WeixinChannelError && error.code === "WEIXIN_SEND_BUDGET_EXHAUSTED") {
-          await this.sleepUntil(this.guard.nextWindowSlotAt(this.clock.now()));
-          continue;
-        }
-        this.dropJob(job, error);
-        return;
-      }
-      const startedAt = this.clock.now();
-      this.lastSendAt = startedAt;
-      this.consumeProjected(job);
-      if (!job.started) {
-        job.started = true;
-        try {
-          this.onJobStart?.(job.target);
-        } catch (error) {
-          this.logger?.warn?.(`dsh-soulmojito im weixin/${this.accountId}: onJobStart failed: ${messageOf14(error)}`);
-        }
-      }
-      try {
-        const messageId = await this.sendPart(job.target, job.parts[job.nextPart]);
-        if (messageId !== void 0) job.lastMessageId = messageId;
-        job.nextPart += 1;
-      } catch (error) {
-        if (this.stopped) {
-          return;
-        }
-        if (!isThrottleError(error)) {
-          this.dropJob(job, error);
-          return;
-        }
-        if (job.throttleRetries >= this.maxRetries) {
-          this.dropJob(job, error);
-          return;
-        }
-        job.throttleRetries += 1;
-        const until = this.guard.throttleUntil() ?? this.clock.now() + SEND_THROTTLE_COOLDOWN_MS;
-        this.logger?.warn?.(
-          `dsh-soulmojito im weixin/${this.accountId}: send was throttled with ret/errcode -2; retry ${job.throttleRetries}/${this.maxRetries} at ${new Date(until).toISOString()}`
-        );
-        if (until > job.enqueuedAt + this.fastWaitMs) this.settleQueued(job, until);
-        await this.sleepUntil(until);
-      }
-    }
-    this.finishJob(job);
-  }
-  /**
-   * 快速等待的滚动收口：入队已超过 `fastWaitMs`，或本轮计划开始晚于
-   * `enqueuedAt + fastWaitMs`，就把调用方先放行为排队回执（后台继续发送），
-   * 不让前序任务的请求超时或长间隔把工具调用拖过等待上界。
-   */
-  settleIfFastWaitExceeded(job, at) {
-    if (job.callerSettled) return;
-    const deadline = job.enqueuedAt + this.fastWaitMs;
-    if (this.clock.now() < deadline && at <= deadline) return;
-    this.settleQueued(job, Math.max(at, this.clock.now()));
-  }
-  /** 下一 part 的最早开始：间隔、计划表、冷却与窗口一起取最大。 */
-  nextPartStart(job) {
-    const now = this.clock.now();
-    const planned = job.projectedStarts[job.nextPart];
-    let at = Math.max(
-      now,
-      this.lastSendAt === void 0 ? now : this.lastSendAt + this.interval,
-      planned ?? now,
-      this.guard.throttleUntil() ?? 0
-    );
-    at = Math.max(at, this.guard.nextWindowSlotAt(at));
-    at = this.nextWindowAwareAt(at, this.projectedWithout(job));
-    return at;
-  }
-  /** 全局投影减去本任务剩下的计划点（同一时间值按出现次数扣除）。 */
-  projectedWithout(job) {
-    const remaining = job.projectedStarts.slice(job.nextPart);
-    const result = [];
-    for (const start of this.projectedStarts) {
-      const index = remaining.indexOf(start);
-      if (index >= 0) remaining.splice(index, 1);
-      else result.push(start);
-    }
-    return result;
-  }
-  consumeProjected(job) {
-    const planned = job.projectedStarts[job.nextPart];
-    if (planned === void 0) return;
-    const index = this.projectedStarts.indexOf(planned);
-    if (index >= 0) this.projectedStarts.splice(index, 1);
-  }
-  releaseJobProjection(job) {
-    for (const planned of job.projectedStarts.slice(job.nextPart)) {
-      const index = this.projectedStarts.indexOf(planned);
-      if (index >= 0) this.projectedStarts.splice(index, 1);
-    }
-  }
-  finishJob(job) {
-    const index = this.jobs.indexOf(job);
-    if (index >= 0) this.jobs.splice(index, 1);
-    this.releaseJobProjection(job);
-    if (job.callerSettled) {
-      this.logger?.debug?.(
-        `dsh-soulmojito im weixin/${this.accountId}: a queued send finished after the caller had a queued receipt`
-      );
-      return;
-    }
-    job.callerSettled = true;
-    const receipt = {
-      parts: job.parts.length,
-      at: this.clock.now(),
-      ...job.lastMessageId === void 0 ? {} : { messageId: job.lastMessageId }
-    };
-    job.resolve(receipt);
-  }
-  dropJob(job, error) {
-    const index = this.jobs.indexOf(job);
-    if (index >= 0) this.jobs.splice(index, 1);
-    this.releaseJobProjection(job);
-    if (job.callerSettled) {
-      this.logger?.warn?.(
-        `dsh-soulmojito im weixin/${this.accountId}: a queued send failed after the caller had a queued receipt and was NOT delivered: ${messageOf14(error)}`
-      );
-      return;
-    }
-    job.callerSettled = true;
-    job.reject(error);
-  }
-  settleQueued(job, scheduledAt) {
-    if (job.callerSettled) return;
-    job.callerSettled = true;
-    const receipt = {
-      status: "queued",
-      parts: job.parts.length,
-      scheduledAt
-    };
-    job.resolve(receipt);
-    this.logger?.debug?.(
-      `dsh-soulmojito im weixin/${this.accountId}: a send was queued for ${new Date(scheduledAt).toISOString()} (${job.parts.length} part(s))`
-    );
-  }
-  /** 睡到 `at`；stop 会中止睡眠并让循环自行退出。 */
-  async sleepUntil(at) {
-    const delay4 = at - this.clock.now();
-    if (delay4 <= 0) return;
-    await this.clock.sleep(delay4, this.stopController.signal);
-  }
-};
-function isThrottleError(error) {
-  return error instanceof WeixinChannelError && error.code === "WEIXIN_THROTTLED";
-}
-function messageOf14(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// packages/plugin/src/im/weixin/typing-cache.ts
-var TYPING_TICKET_TTL_MS = 30 * 60 * 1e3;
-var MAX_TYPING_TICKETS = 500;
-function createTypingTicketCache(options) {
-  if (!Number.isSafeInteger(options.ttlMs) || options.ttlMs <= 0) {
-    throw new TypeError(`typing ticket ttl must be a positive integer, got ${String(options.ttlMs)}`);
-  }
-  if (!Number.isSafeInteger(options.max) || options.max <= 0) {
-    throw new TypeError(`typing ticket capacity must be a positive integer, got ${String(options.max)}`);
-  }
-  const entries = /* @__PURE__ */ new Map();
-  return {
-    get(peerId, now) {
-      const cached = entries.get(peerId);
-      if (cached === void 0) return void 0;
-      if (now - cached.at >= options.ttlMs) {
-        entries.delete(peerId);
-        return void 0;
-      }
-      return cached.ticket;
-    },
-    set(peerId, ticket, now) {
-      entries.delete(peerId);
-      entries.set(peerId, { ticket, at: now });
-      while (entries.size > options.max) {
-        const oldest = entries.keys().next();
-        if (oldest.done === true) return;
-        entries.delete(oldest.value);
-      }
-    },
-    delete(peerId) {
-      entries.delete(peerId);
-    }
-  };
 }
 
 // packages/plugin/src/im/weixin/media.ts
@@ -57937,6 +57651,410 @@ function reasonOf2(cause) {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+// packages/plugin/src/im/weixin/send-retry.ts
+function isRetryableWeixinSendFailure(error) {
+  if (error instanceof WeixinMediaError) return false;
+  if (!(error instanceof WeixinApiError)) return false;
+  if (error.code !== "WEIXIN_HTTP") return false;
+  if (error.timedOut) return true;
+  if (error.status === void 0) return true;
+  return error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500;
+}
+
+// packages/plugin/src/im/weixin/send-queue.ts
+var IM_SEND_FAST_WAIT_MS = 1e4;
+var WEIXIN_SEND_MAX_RETRIES = 1;
+var WeixinSendQueue = class {
+  accountId;
+  clock;
+  guard;
+  fastWaitMs;
+  maxRetries;
+  sendPart;
+  onJobStart;
+  retrySleep;
+  logger;
+  interval;
+  jobs = [];
+  /** 所有待执行 part 的计划开始时间（升序），用于算窗口与 nextSendAt。 */
+  projectedStarts = [];
+  lastSendAt;
+  stopped = false;
+  stopController = new AbortController();
+  loopPromise;
+  constructor(options) {
+    this.accountId = options.accountId;
+    this.clock = options.clock;
+    this.guard = options.guard;
+    this.interval = options.intervalMs;
+    this.fastWaitMs = options.fastWaitMs;
+    this.maxRetries = options.maxRetries;
+    this.sendPart = options.sendPart;
+    this.onJobStart = options.onJobStart;
+    this.retrySleep = options.retrySleep ?? imSendRetrySleep;
+    this.logger = options.logger;
+  }
+  /** 通道 start：stop 过的队列可以重新启用（账号重连走同一实例时）。 */
+  start() {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.stopController = new AbortController();
+  }
+  /** 面板改了间隔：后续入队与下一次等待按新值；已在等的任务保留原计划时间。 */
+  setIntervalMs(value) {
+    this.interval = value;
+  }
+  /**
+   * 入队一个逻辑发送。返回的 promise 要么给真实回执，要么给排队回执；
+   * 已排队任务在后台继续，不会因为调用方离开而停。
+   */
+  enqueue(target, parts) {
+    const now = this.clock.now();
+    if (this.stopped) {
+      return Promise.reject(new WeixinChannelError(
+        "WEIXIN_CLOSED",
+        `weixin account '${this.accountId}' is not running; replies can only be delivered while polling is active`
+      ));
+    }
+    if (parts.length === 0) return Promise.resolve({ parts: 0, at: now });
+    const job = this.createJob(target, parts, now);
+    this.jobs.push(job);
+    this.wake();
+    if (job.scheduledAt - now > this.fastWaitMs) this.settleQueued(job, job.scheduledAt);
+    return job.promise;
+  }
+  /** 取消挂起的等待并拒绝所有未结算任务；幂等。 */
+  async stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.stopController.abort();
+    const error = new WeixinChannelError(
+      "WEIXIN_CLOSED",
+      `weixin account '${this.accountId}' stopped; queued messages were not delivered`
+    );
+    for (const job of this.jobs.splice(0)) {
+      this.releaseJobProjection(job);
+      if (job.callerSettled) {
+        this.logger?.warn?.(
+          `dsh-soulmojito im weixin/${this.accountId}: a queued send was dropped because the channel stopped before it could retry (the caller already had a queued receipt)`
+        );
+        continue;
+      }
+      job.callerSettled = true;
+      job.reject(error);
+    }
+    this.projectedStarts = [];
+    await this.loopPromise?.catch(() => {
+    });
+  }
+  /** 出站节奏投影；从注入的时钟取「现在」，测试与面板看到的是同一事实。 */
+  status() {
+    const now = this.clock.now();
+    const throttleUntil = this.guard.throttleUntil();
+    if (this.stopped) return { allowedNow: false, queueDepth: 0 };
+    const queueHead = this.projectedStarts.length === 0 ? now : Math.max(now, this.projectedStarts[0] ?? now);
+    const lastSendFloor = this.lastSendAt === void 0 ? now : this.lastSendAt + this.interval;
+    let at = Math.max(now, queueHead, lastSendFloor, throttleUntil ?? 0);
+    at = Math.max(at, this.guard.nextWindowSlotAt(at));
+    at = this.nextWindowAwareAt(at, this.projectedStarts);
+    const allowedNow = this.jobs.length === 0 && at <= now;
+    return {
+      allowedNow,
+      ...allowedNow ? {} : { nextSendAt: at },
+      ...throttleUntil !== void 0 && throttleUntil > now ? { throttleUntil } : {},
+      queueDepth: this.jobs.length
+    };
+  }
+  createJob(target, parts, now) {
+    const planned = this.planParts(parts.length, now);
+    let resolveJob = () => {
+    };
+    let rejectJob = () => {
+    };
+    const promise = new Promise((resolve11, reject2) => {
+      resolveJob = resolve11;
+      rejectJob = reject2;
+    });
+    return {
+      target,
+      parts,
+      enqueuedAt: now,
+      scheduledAt: planned[0] ?? now,
+      nextPart: 0,
+      lastMessageId: void 0,
+      throttleRetries: 0,
+      sendRetries: 0,
+      callerSettled: false,
+      started: false,
+      projectedStarts: planned,
+      resolve: resolveJob,
+      reject: rejectJob,
+      promise
+    };
+  }
+  /** 规划 `count` 个 part 的开始时间：间隔 + 窗口额度，逐条投影。 */
+  planParts(count, now) {
+    let at = Math.max(
+      now,
+      this.lastSendAt === void 0 ? now : this.lastSendAt + this.interval,
+      this.projectedStarts.length === 0 ? now : (this.projectedStarts.at(-1) ?? now) + this.interval,
+      this.guard.throttleUntil() ?? 0
+    );
+    const planned = [];
+    for (let index = 0; index < count; index += 1) {
+      at = Math.max(at, this.guard.nextWindowSlotAt(at));
+      at = this.nextWindowAwareAt(at, this.projectedStarts);
+      planned.push(at);
+      this.projectedStarts.push(at);
+      this.projectedStarts.sort((left, right) => left - right);
+      at += this.interval;
+    }
+    return planned;
+  }
+  /**
+   * 在 `at` 之后找第一个「30s 窗口里不足 5 条」的时刻。candidates 是已排定但
+   * 还没发出的 part 开始时间；窗口里的第 5 条必须过期才有空位（严格 `<`，
+   * 与 guard 的 `now - at < SEND_WINDOW_MS` 同口径）。
+   */
+  nextWindowAwareAt(at, candidates) {
+    let candidate = at;
+    for (; ; ) {
+      const inWindow = [];
+      for (const start of candidates) {
+        if (start <= candidate && candidate - start < SEND_WINDOW_MS) inWindow.push(start);
+      }
+      if (inWindow.length < SEND_WINDOW_MAX) return candidate;
+      inWindow.sort((left, right) => left - right);
+      candidate = Math.max(candidate, (inWindow[0] ?? candidate) + SEND_WINDOW_MS);
+    }
+  }
+  wake() {
+    if (this.stopped || this.loopPromise !== void 0 || this.jobs.length === 0) return;
+    this.loopPromise = this.runLoop().catch((error) => {
+      this.logger?.warn?.(
+        `dsh-soulmojito im weixin/${this.accountId}: the outbound queue loop stopped: ${messageOf14(error)}`
+      );
+    }).finally(() => {
+      this.loopPromise = void 0;
+      if (!this.stopped && this.jobs.length > 0) this.wake();
+    });
+  }
+  async runLoop() {
+    while (!this.stopped) {
+      const job = this.jobs[0];
+      if (job === void 0) return;
+      await this.runJob(job);
+    }
+  }
+  /** 跑完一个逻辑发送（含等待、占位、`-2` 重试）；结束时该任务必然已出队。 */
+  async runJob(job) {
+    while (job.nextPart < job.parts.length) {
+      if (this.stopped) return;
+      const at = this.nextPartStart(job);
+      this.settleIfFastWaitExceeded(job, at);
+      await this.sleepUntil(at);
+      if (this.stopped) return;
+      try {
+        this.guard.reserveSlot();
+      } catch (error) {
+        if (error instanceof WeixinChannelError && error.code === "WEIXIN_SEND_BUDGET_EXHAUSTED") {
+          await this.sleepUntil(this.guard.nextWindowSlotAt(this.clock.now()));
+          continue;
+        }
+        this.dropJob(job, error);
+        return;
+      }
+      const startedAt = this.clock.now();
+      this.lastSendAt = startedAt;
+      this.consumeProjected(job);
+      if (!job.started) {
+        job.started = true;
+        try {
+          this.onJobStart?.(job.target);
+        } catch (error) {
+          this.logger?.warn?.(`dsh-soulmojito im weixin/${this.accountId}: onJobStart failed: ${messageOf14(error)}`);
+        }
+      }
+      try {
+        const messageId = await this.sendPart(job.target, job.parts[job.nextPart]);
+        if (messageId !== void 0) job.lastMessageId = messageId;
+        job.nextPart += 1;
+        job.sendRetries = 0;
+      } catch (error) {
+        if (this.stopped) {
+          return;
+        }
+        if (!isThrottleError(error)) {
+          if (error instanceof WeixinChannelError && error.retryable && job.sendRetries < IM_SEND_ATTEMPTS - 1) {
+            job.sendRetries += 1;
+            const delayMs = imSendRetryDelayMs(IM_SEND_RETRY_BASE_DELAY_MS, job.sendRetries);
+            const part = job.parts[job.nextPart];
+            this.logger?.warn?.(
+              `dsh-soulmojito im weixin/${this.accountId}: send part ${part.index + 1}/${part.total} failed transiently; retrying after backoff and pacing (attempt ${job.sendRetries + 1}/${IM_SEND_ATTEMPTS})`
+            );
+            await this.retrySleep(delayMs);
+            continue;
+          }
+          this.dropJob(job, error);
+          return;
+        }
+        if (job.throttleRetries >= this.maxRetries) {
+          this.dropJob(job, error);
+          return;
+        }
+        job.throttleRetries += 1;
+        const until = this.guard.throttleUntil() ?? this.clock.now() + SEND_THROTTLE_COOLDOWN_MS;
+        this.logger?.warn?.(
+          `dsh-soulmojito im weixin/${this.accountId}: send was throttled with ret/errcode -2; retry ${job.throttleRetries}/${this.maxRetries} at ${new Date(until).toISOString()}`
+        );
+        if (until > job.enqueuedAt + this.fastWaitMs) this.settleQueued(job, until);
+        await this.sleepUntil(until);
+      }
+    }
+    this.finishJob(job);
+  }
+  /**
+   * 快速等待的滚动收口：入队已超过 `fastWaitMs`，或本轮计划开始晚于
+   * `enqueuedAt + fastWaitMs`，就把调用方先放行为排队回执（后台继续发送），
+   * 不让前序任务的请求超时或长间隔把工具调用拖过等待上界。
+   */
+  settleIfFastWaitExceeded(job, at) {
+    if (job.callerSettled) return;
+    const deadline = job.enqueuedAt + this.fastWaitMs;
+    if (this.clock.now() < deadline && at <= deadline) return;
+    this.settleQueued(job, Math.max(at, this.clock.now()));
+  }
+  /** 下一 part 的最早开始：间隔、计划表、冷却与窗口一起取最大。 */
+  nextPartStart(job) {
+    const now = this.clock.now();
+    const planned = job.projectedStarts[job.nextPart];
+    let at = Math.max(
+      now,
+      this.lastSendAt === void 0 ? now : this.lastSendAt + this.interval,
+      planned ?? now,
+      this.guard.throttleUntil() ?? 0
+    );
+    at = Math.max(at, this.guard.nextWindowSlotAt(at));
+    at = this.nextWindowAwareAt(at, this.projectedWithout(job));
+    return at;
+  }
+  /** 全局投影减去本任务剩下的计划点（同一时间值按出现次数扣除）。 */
+  projectedWithout(job) {
+    const remaining = job.projectedStarts.slice(job.nextPart);
+    const result = [];
+    for (const start of this.projectedStarts) {
+      const index = remaining.indexOf(start);
+      if (index >= 0) remaining.splice(index, 1);
+      else result.push(start);
+    }
+    return result;
+  }
+  consumeProjected(job) {
+    const planned = job.projectedStarts[job.nextPart];
+    if (planned === void 0) return;
+    const index = this.projectedStarts.indexOf(planned);
+    if (index >= 0) this.projectedStarts.splice(index, 1);
+  }
+  releaseJobProjection(job) {
+    for (const planned of job.projectedStarts.slice(job.nextPart)) {
+      const index = this.projectedStarts.indexOf(planned);
+      if (index >= 0) this.projectedStarts.splice(index, 1);
+    }
+  }
+  finishJob(job) {
+    const index = this.jobs.indexOf(job);
+    if (index >= 0) this.jobs.splice(index, 1);
+    this.releaseJobProjection(job);
+    if (job.callerSettled) {
+      this.logger?.debug?.(
+        `dsh-soulmojito im weixin/${this.accountId}: a queued send finished after the caller had a queued receipt`
+      );
+      return;
+    }
+    job.callerSettled = true;
+    const receipt = {
+      parts: job.parts.length,
+      at: this.clock.now(),
+      ...job.lastMessageId === void 0 ? {} : { messageId: job.lastMessageId }
+    };
+    job.resolve(receipt);
+  }
+  dropJob(job, error) {
+    const index = this.jobs.indexOf(job);
+    if (index >= 0) this.jobs.splice(index, 1);
+    this.releaseJobProjection(job);
+    if (job.callerSettled) {
+      this.logger?.warn?.(
+        `dsh-soulmojito im weixin/${this.accountId}: a queued send failed after the caller had a queued receipt and was NOT delivered: ${messageOf14(error)}`
+      );
+      return;
+    }
+    job.callerSettled = true;
+    job.reject(error);
+  }
+  settleQueued(job, scheduledAt) {
+    if (job.callerSettled) return;
+    job.callerSettled = true;
+    const receipt = {
+      status: "queued",
+      parts: job.parts.length,
+      scheduledAt
+    };
+    job.resolve(receipt);
+    this.logger?.debug?.(
+      `dsh-soulmojito im weixin/${this.accountId}: a send was queued for ${new Date(scheduledAt).toISOString()} (${job.parts.length} part(s))`
+    );
+  }
+  /** 睡到 `at`；stop 会中止睡眠并让循环自行退出。 */
+  async sleepUntil(at) {
+    const delay4 = at - this.clock.now();
+    if (delay4 <= 0) return;
+    await this.clock.sleep(delay4, this.stopController.signal);
+  }
+};
+function isThrottleError(error) {
+  return error instanceof WeixinChannelError && error.code === "WEIXIN_THROTTLED";
+}
+function messageOf14(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// packages/plugin/src/im/weixin/typing-cache.ts
+var TYPING_TICKET_TTL_MS = 30 * 60 * 1e3;
+var MAX_TYPING_TICKETS = 500;
+function createTypingTicketCache(options) {
+  if (!Number.isSafeInteger(options.ttlMs) || options.ttlMs <= 0) {
+    throw new TypeError(`typing ticket ttl must be a positive integer, got ${String(options.ttlMs)}`);
+  }
+  if (!Number.isSafeInteger(options.max) || options.max <= 0) {
+    throw new TypeError(`typing ticket capacity must be a positive integer, got ${String(options.max)}`);
+  }
+  const entries = /* @__PURE__ */ new Map();
+  return {
+    get(peerId, now) {
+      const cached = entries.get(peerId);
+      if (cached === void 0) return void 0;
+      if (now - cached.at >= options.ttlMs) {
+        entries.delete(peerId);
+        return void 0;
+      }
+      return cached.ticket;
+    },
+    set(peerId, ticket, now) {
+      entries.delete(peerId);
+      entries.set(peerId, { ticket, at: now });
+      while (entries.size > options.max) {
+        const oldest = entries.keys().next();
+        if (oldest.done === true) return;
+        entries.delete(oldest.value);
+      }
+    },
+    delete(peerId) {
+      entries.delete(peerId);
+    }
+  };
+}
+
 // packages/plugin/src/im/weixin/clock.ts
 var WEIXIN_REAL_CLOCK = {
   now: () => Date.now(),
@@ -58051,6 +58169,7 @@ var WeixinChannel = class {
       onJobStart: (target) => {
         void this.setTyping(target.peerId, 2);
       },
+      retrySleep: options.sendRetrySleep ?? imSendRetrySleep,
       ...options.logger === void 0 ? {} : { logger: options.logger }
     });
     this.longPollTimeoutMs = clampLongPoll(options.longPollTimeoutMs);
@@ -58261,7 +58380,8 @@ var WeixinChannel = class {
   /**
    * 单个 part 的真实发送（队列每次只放一个进来）。失败分类在这里收口：
    * `-2` → 记冷却并抛 `WEIXIN_THROTTLED`（队列据此等待重试）；`-14` → 暂停；
-   * 其余 → `WEIXIN_SEND_FAILED`（带上 part 序号，队列直接交还调用方）。
+   * 其余 → `WEIXIN_SEND_FAILED`，并用 `retryable` 标记瞬时传输失败，队列会按
+   * 有界退避再试（决策 2026-11-23-im-send-auto-retry）。
    */
   async sendPart(target, part) {
     if (this.controller === void 0) {
@@ -58303,7 +58423,7 @@ var WeixinChannel = class {
       throw new WeixinChannelError(
         "WEIXIN_SEND_FAILED",
         `weixin send part ${part.index + 1}/${part.total} to ${this.peerLabel(target.peerId)} failed: ${messageOf15(error)}`,
-        { cause: error }
+        { cause: error, retryable: isRetryableWeixinSendFailure(error) }
       );
     }
   }

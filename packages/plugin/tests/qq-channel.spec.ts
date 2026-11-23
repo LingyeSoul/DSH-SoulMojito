@@ -56,6 +56,8 @@ interface MediaRecord {
 interface FakeBotOptions {
   /** 正文等于该串时发送抛错，用来验证单条失败上抛。 */
   failOnContent?: string
+  /** 首次正文等于该串时抛错、之后成功：验证插件自动重试。 */
+  failOnceOnContent?: string
   /** `start()` 直接 reject，用来验证启动失败必须抛。 */
   startError?: Error
   /** `on()` 直接抛错：验证监听注册失败也要回收这条 bot。 */
@@ -130,10 +132,15 @@ function fakeBot(options: FakeBotOptions): FakeBot {
     bot.sendVoice = (target, source, opts) => sendMedia('sendVoice', target, source, opts)
     bot.sendFile = (target, source, opts) => sendMedia('sendFile', target, source, opts)
   }
+  let failedOnce = false
   async function send(method: SendMethod, target: QqReplyTarget, content: string): Promise<QqMessageResponse> {
     await settleDelay(options.sendDelayMs)
     if (options.failOnContent !== undefined && content === options.failOnContent) {
       throw new Error('synthetic send failure')
+    }
+    if (!failedOnce && options.failOnceOnContent !== undefined && content === options.failOnceOnContent) {
+      failedOnce = true
+      throw new Error('synthetic transient send failure')
     }
     sent.push({ method, target, content })
     return { id: `out-${sent.length}` }
@@ -256,6 +263,7 @@ function channelHarness(options: HarnessOptions): ChannelHarness {
     },
     markdownSupport: options.markdownSupport,
     now: options.now ?? (() => NOW),
+    sendRetrySleep: async () => {},
   })
   return {
     channel,
@@ -599,6 +607,25 @@ describe('qq channel outbound', () => {
       ])
     } finally {
       await failing.channel.stop()
+    }
+  })
+
+  it('retries only the failed part inside the plugin and never resends a delivered part', async () => {
+    const harness = channelHarness({ bot: { failOnceOnContent: '第二段' }, requireMention: false, markdownSupport: false })
+    await harness.channel.start(harness.signal)
+    try {
+      const receipt = await harness.channel.send(privateTarget('in-retry'), [
+        textPart('第一段', 0, 2),
+        textPart('第二段', 1, 2),
+      ])
+      expect(receipt).toMatchObject({ parts: 2 })
+      // 第一段只发一次；第二段首次失败后由插件重试成功。
+      expect(harness.bot.sent).toEqual([
+        { method: 'sendText', target: { scope: 'c2c', targetId: 'openid-owner-1', msgId: 'in-retry' }, content: '第一段' },
+        { method: 'sendText', target: { scope: 'c2c', targetId: 'openid-owner-1', msgId: 'in-retry' }, content: '第二段' },
+      ])
+    } finally {
+      await harness.channel.stop()
     }
   })
 

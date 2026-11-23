@@ -19,10 +19,13 @@ export type WeixinChannelErrorCode =
 /** 通道级错误：code 供路由/测试判断，message 是给人和模型看的可行动文本。 */
 export class WeixinChannelError extends Error {
   readonly code: WeixinChannelErrorCode
+  /** True only for transient transport failures that the send queue may retry. */
+  readonly retryable: boolean
 
-  constructor(code: WeixinChannelErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options)
+  constructor(code: WeixinChannelErrorCode, message: string, options?: { cause?: unknown; retryable?: boolean }) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'WeixinChannelError'
     this.code = code
+    this.retryable = options?.retryable === true
   }
 }

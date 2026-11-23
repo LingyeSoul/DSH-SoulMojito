@@ -86,6 +86,7 @@ function queueHarness(options: {
   intervalMs: number
   fastWaitMs?: number
   cooldownMs?: number
+  retrySleep?: (ms: number) => Promise<void>
   handler?: (call: { text: string; at: number; index: number }) => Promise<string | undefined> | string | undefined
 }): Harness {
   const clock = createQueueClock(options.start)
@@ -103,6 +104,7 @@ function queueHarness(options: {
     intervalMs: options.intervalMs,
     fastWaitMs: options.fastWaitMs ?? 10_000,
     maxRetries: 1,
+    retrySleep: options.retrySleep ?? (async () => {}),
     sendPart: async (_target, part) => {
       const text = part.kind === 'text' ? part.text : part.kind
       const at = clock.clock.now()
@@ -116,6 +118,10 @@ function queueHarness(options: {
 
 function throttleError(): WeixinChannelError {
   return new WeixinChannelError('WEIXIN_THROTTLED', 'synthetic -2 prepare failed')
+}
+
+function transientError(): WeixinChannelError {
+  return new WeixinChannelError('WEIXIN_SEND_FAILED', 'synthetic transient failure', { retryable: true })
 }
 
 describe('WeixinSendQueue pacing and window budget', () => {
@@ -132,6 +138,25 @@ describe('WeixinSendQueue pacing and window budget', () => {
       { text: 'a2', at: 500 },
       { text: 'b1', at: 1000 },
     ])
+  })
+
+  it('retries a transient part failure inside the queue and resolves only after delivery', async () => {
+    let calls = 0
+    const harness = queueHarness({
+      start: 0,
+      intervalMs: 0,
+      retrySleep: async () => {},
+      handler: async () => {
+        calls += 1
+        if (calls === 1) throw transientError()
+        return 'message-retried'
+      },
+    })
+    const pending = harness.queue.enqueue(target, [textPart('重试这条')])
+    await settle(harness.clock)
+    await expect(pending).resolves.toMatchObject({ parts: 1, messageId: 'message-retried' })
+    expect(calls).toBe(2)
+    expect(harness.sent).toEqual([{ text: '重试这条', at: 0 }])
   })
 
   it('waits for the 30s/5 window instead of rejecting and delivers the queued send afterwards', async () => {

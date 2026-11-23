@@ -3,7 +3,7 @@ import { createServer, request, type Server } from 'node:http'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { ImInbound, ImTarget } from '../src/im/types.js'
-import { createOneBotUpgradeHandler, OneBotChannel, type OneBotRouterSink } from '../src/im/onebot/server.js'
+import { createOneBotUpgradeHandler, isRetryableOneBotSendFailure, OneBotChannel, OneBotError, type OneBotRouterSink } from '../src/im/onebot/server.js'
 
 const WS_PATH = '/api/dsh-soulmojito/im/onebot/ws'
 const WEBHOOK_PATH = '/api/dsh-soulmojito/im/onebot/webhook'
@@ -36,6 +36,7 @@ async function startHarness(options: {
     // 缺省视为开启 @ 门控；显式传 false 的用例才关闭。
     groupRequireMention: options.mentionGate ?? (async () => options.groupRequireMention !== false),
     now: () => Date.now(),
+    sendRetrySleep: async () => {},
   })
   await channel.start(new AbortController().signal)
 
@@ -514,6 +515,14 @@ describe('onebot inbound over websocket', () => {
 })
 
 describe('onebot outbound over websocket', () => {
+  it('classifies transport failures as retryable and business responses as final', () => {
+    expect(isRetryableOneBotSendFailure(new OneBotError('ONEBOT_TIMEOUT', 'synthetic timeout'))).toBe(true)
+    expect(isRetryableOneBotSendFailure(new OneBotError('ONEBOT_CLOSED', 'synthetic close'))).toBe(true)
+    expect(isRetryableOneBotSendFailure(new OneBotError('ONEBOT_NO_CONNECTION', 'synthetic offline'))).toBe(true)
+    expect(isRetryableOneBotSendFailure(new OneBotError('ONEBOT_API_FAILED', 'synthetic retcode'))).toBe(false)
+    expect(isRetryableOneBotSendFailure(new Error('synthetic'))).toBe(false)
+  })
+
   it('serialises concurrent sends so parts never interleave', async () => {
     harness = await startHarness({})
     const ws = await harness.connect({ Authorization: `Bearer ${TOKEN}` })
@@ -579,6 +588,8 @@ describe('onebot outbound over websocket', () => {
     failNext = true
     await expect(harness.channel.send(PRIVATE_TARGET, [{ kind: 'text', text: '再试', index: 0, total: 1 }]))
       .rejects.toThrow(/status='failed'.*retcode=1200/)
+    // 业务拒绝不重试：成功的上一轮 + 失败的这一轮，只有两次平台调用。
+    expect(calls).toHaveLength(2)
     ws.close()
   })
 

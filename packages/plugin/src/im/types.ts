@@ -212,7 +212,10 @@ export interface ImChannel {
   /** Close sockets, abort polls, release upgrade routes. Idempotent. */
   stop(): Promise<void>
   status(): ImChannelStatus
-  /** 可能回「已送达」或「已排队」；只有微信有排队语义。 */
+  /**
+   * 可能回「已送达」或「已排队」；只有微信有排队语义。实现方负责对瞬时传输
+   * 失败做有界重试（决策 2026-11-23-im-send-auto-retry），最终仍失败才拒绝。
+   */
   send(target: ImTarget, parts: readonly OutboundPart[]): Promise<ImSendOutcome>
   /** 出站节奏投影（可选）：没有队列的通道不实现。 */
   sendStatus?(): ImSendStatus

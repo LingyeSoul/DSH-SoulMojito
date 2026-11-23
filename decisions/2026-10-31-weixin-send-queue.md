@@ -2,6 +2,10 @@
 
 日期：2026-10-31。状态：已实施。前篇：`2026-10-31-im-native-session-binding.md`、`2026-10-31-im-inbound-coalescing.md`。
 
+> 2026-11-23 更新：普通传输失败（429/5xx/网络/超时）已改为插件有界重试，见
+> [`2026-11-23-im-send-auto-retry.md`](2026-11-23-im-send-auto-retry.md)。本文末尾
+> 「重试策略属于模型」的边界不再生效；`-2` 冷却与排队语义保持不变。
+
 ## 背景
 
 微信 iLink 对同一 bot 的突发 `sendmessage` 有硬上限：现场实测约 12 条/22 秒后被拒，之后每次重试都延长惩罚（`ret/errcode -2: prepare failed`）。通道此前的防线（`weixin/send-guard.ts`）是**立即拒绝**：

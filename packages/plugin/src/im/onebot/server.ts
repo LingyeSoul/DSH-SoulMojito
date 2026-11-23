@@ -23,6 +23,7 @@ import { fetchInboundMedia } from '../media-fetch.js'
 import type { ImMediaStore } from '../media-store.js'
 import { OneBotCodecError, oneBotMentioned, oneBotSendCall, parseOneBotMessage } from './codec.js'
 import { acceptWebSocket, type WsConnection } from './ws.js'
+import { IM_SEND_ATTEMPTS, IM_SEND_RETRY_BASE_DELAY_MS, imSendRetrySleep, withImSendRetry } from '../send-retry.js'
 
 /** OneBot 反向 WS 的连接角色；只有 Universal/API 能收 API 响应。 */
 export type OneBotRole = 'API' | 'Event' | 'Universal'
@@ -49,10 +50,19 @@ export class OneBotError extends Error {
   readonly code: OneBotErrorCode
 
   constructor(code: OneBotErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options)
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'OneBotError'
     this.code = code
   }
+}
+
+/**
+ * Transport-class OneBot failures worth retrying. Business `status: failed`
+ * responses (`ONEBOT_API_FAILED`) are platform decisions and surface at once.
+ */
+export function isRetryableOneBotSendFailure(error: unknown): boolean {
+  if (!(error instanceof OneBotError)) return false
+  return error.code === 'ONEBOT_TIMEOUT' || error.code === 'ONEBOT_CLOSED' || error.code === 'ONEBOT_NO_CONNECTION'
 }
 
 /** 入站落点；运行时把 `router.inbound` 包一层交给通道，通道不认识 Tavern。 */
@@ -73,6 +83,11 @@ export interface OneBotChannelOptions {
   /** 群消息是否必须 @ 机器人；来自 state.imSettings.groupRequireMention。 */
   groupRequireMention: () => Promise<boolean>
   now: () => number
+  /**
+   * 出站 part 传输失败重试的退避等待；缺省真定时器。测试注入即时解析，
+   * 避免把 500/1000ms 写进墙钟（决策 2026-11-23-im-send-auto-retry）。
+   */
+  sendRetrySleep?: (ms: number) => Promise<void>
   logger?: HostLogger
 }
 
@@ -109,6 +124,7 @@ export class OneBotChannel implements ImChannel {
   private readonly now: () => number
   private readonly logger: HostLogger | undefined
   private readonly media: ImMediaStore | undefined
+  private readonly sendRetrySleep: (ms: number) => Promise<void>
   private readonly connections = new Map<string, LiveConnection>()
   /** 账号级入站 FIFO 链尾：webhook 与反向 WS 共用一个账号的到达顺序。 */
   private inboundTail: Promise<void> = Promise.resolve()
@@ -133,6 +149,7 @@ export class OneBotChannel implements ImChannel {
     this.now = options.now
     this.logger = options.logger
     this.media = options.media
+    this.sendRetrySleep = options.sendRetrySleep ?? imSendRetrySleep
   }
 
   /** 反向 WS 只登记「等待连接」，不发任何网络请求；连接由 upgrade 路由送进来。 */
@@ -206,7 +223,30 @@ export class OneBotChannel implements ImChannel {
     let messageId: string | undefined
     for (const part of parts) {
       const call = this.sendCallOf(target, part)
-      const response = await this.call(live, call.action, call.params)
+      // 传输失败由插件有界重试（决策 2026-11-23-im-send-auto-retry）：只重试当前
+      // part；连接中途断开时尝试用重连后的新连接，不把已成功的 part 再发一遍。
+      const response = await withImSendRetry({
+        attempts: IM_SEND_ATTEMPTS,
+        baseDelayMs: IM_SEND_RETRY_BASE_DELAY_MS,
+        run: () => {
+          const current = live.closed ? this.sendConnection() : live
+          if (current === undefined) {
+            throw new OneBotError(
+              'ONEBOT_NO_CONNECTION',
+              `onebot account '${this.accountId}' has no onebot connection; the upstream must connect before replies can be delivered`,
+            )
+          }
+          return this.call(current, call.action, call.params)
+        },
+        isRetryable: (error) => isRetryableOneBotSendFailure(error),
+        sleep: this.sendRetrySleep,
+        onRetry: (error, failedAttempt, delayMs) => {
+          this.logger?.warn?.(
+            `dsh-soulmojito im onebot/${this.accountId}: action '${call.action}' part ${part.index + 1}/${part.total} `
+              + `failed transiently; retrying in ${delayMs}ms (attempt ${failedAttempt + 1}/${IM_SEND_ATTEMPTS}): ${messageOf(error)}`,
+          )
+        },
+      })
       if (response.status !== 'ok') {
         throw new OneBotError(
           'ONEBOT_API_FAILED',

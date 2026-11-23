@@ -38,7 +38,9 @@ import type { WeixinClock } from './clock.js'
 import { WeixinChannelError } from './errors.js'
 import { weixinInboundOf } from './inbound.js'
 import { isIlinkThrottle, WeixinSendGuard } from './send-guard.js'
+import { isRetryableWeixinSendFailure } from './send-retry.js'
 import { IM_SEND_FAST_WAIT_MS, WEIXIN_SEND_MAX_RETRIES, WeixinSendQueue } from './send-queue.js'
+import { imSendRetrySleep } from '../send-retry.js'
 import { createTypingTicketCache, MAX_TYPING_TICKETS, TYPING_TICKET_TTL_MS } from './typing-cache.js'
 import {
   materializeInboundMedia,
@@ -123,6 +125,11 @@ export interface WeixinChannelOptions {
    * 运行期由设置面（`setSendIntervalMs`）更新，面板改设置即时生效。
    */
   sendIntervalMs?: number
+  /**
+   * 传输失败重试的退避等待；缺省真定时器。测试注入即时解析，避免把
+   * 500/1000ms 写进墙钟（决策 2026-11-23-im-send-auto-retry）。
+   */
+  sendRetrySleep?: (ms: number) => Promise<void>
   logger?: HostLogger
 }
 
@@ -213,6 +220,7 @@ export class WeixinChannel implements ImChannel {
       maxRetries: WEIXIN_SEND_MAX_RETRIES,
       sendPart: async (target, part) => this.sendPart(target, part),
       onJobStart: (target) => { void this.setTyping(target.peerId, 2) },
+      retrySleep: options.sendRetrySleep ?? imSendRetrySleep,
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     })
     this.longPollTimeoutMs = clampLongPoll(options.longPollTimeoutMs)
@@ -441,7 +449,8 @@ export class WeixinChannel implements ImChannel {
   /**
    * 单个 part 的真实发送（队列每次只放一个进来）。失败分类在这里收口：
    * `-2` → 记冷却并抛 `WEIXIN_THROTTLED`（队列据此等待重试）；`-14` → 暂停；
-   * 其余 → `WEIXIN_SEND_FAILED`（带上 part 序号，队列直接交还调用方）。
+   * 其余 → `WEIXIN_SEND_FAILED`，并用 `retryable` 标记瞬时传输失败，队列会按
+   * 有界退避再试（决策 2026-11-23-im-send-auto-retry）。
    */
   private async sendPart(target: ImTarget, part: OutboundPart): Promise<string | undefined> {
     if (this.controller === undefined) {
@@ -489,7 +498,7 @@ export class WeixinChannel implements ImChannel {
       throw new WeixinChannelError(
         'WEIXIN_SEND_FAILED',
         `weixin send part ${part.index + 1}/${part.total} to ${this.peerLabel(target.peerId)} failed: ${messageOf(error)}`,
-        { cause: error },
+        { cause: error, retryable: isRetryableWeixinSendFailure(error) },
       )
     }
   }

@@ -30,7 +30,10 @@ import { createHash } from 'node:crypto'
 import type { HostLogger } from '../../host-contract.js'
 import type { ImMediaStore } from '../media-store.js'
 import { PASSIVE_REPLY_LIMIT, planDeliveries, planGroupParts } from './delivery.js'
+import { QQChannelError } from './errors.js'
+import { mediaSourceOf, nonEmpty, qqSendMedia } from './outbound-media.js'
 import { isRetryableQqStartFailure, nextQqStartRetryDelayMs, QQ_START_ATTEMPTS, qqStartRetrySleep } from './start-retry.js'
+import { IM_SEND_ATTEMPTS, IM_SEND_RETRY_BASE_DELAY_MS, imSendRetrySleep, withImSendRetry } from '../send-retry.js'
 import { qqAttachmentsOf, qqMediaOfAttachments, qqTranscriptsOf } from './inbound-media.js'
 import { fetchInboundMedia } from '../media-fetch.js'
 import type {
@@ -54,8 +57,6 @@ import type {
   QqInboundAttachment,
   QqInboundMessage,
   QqLogger,
-  QqMediaSendResult,
-  QqMediaSource,
   QqReplyTarget,
 } from './sdk.js'
 
@@ -80,25 +81,8 @@ const PASSIVE_USAGE_ENTRIES = 200
  * 平台约 5000）。群聊没有原生流式，只能靠片数控制被动额度，重切宽度按这个口径。
  */
 
-export type QQChannelErrorCode =
-  | 'QQ_BAD_SECRET'
-  | 'QQ_BAD_MESSAGE'
-  | 'QQ_BAD_TARGET'
-  | 'QQ_CLOSED'
-  | 'QQ_START_FAILED'
-  | 'QQ_START_TIMEOUT'
-  | 'QQ_SEND_FAILED'
-
-/** 通道级错误：code 让路由层区分「凭据坏了」与「连接断了」，message 必须可排障。 */
-export class QQChannelError extends Error {
-  readonly code: QQChannelErrorCode
-
-  constructor(code: QQChannelErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options)
-    this.name = 'QQChannelError'
-    this.code = code
-  }
-}
+export { QQChannelError } from './errors.js'
+export type { QQChannelErrorCode } from './errors.js'
 
 /** 入站落点；运行时把 `router.inbound` 包一层交给通道。 */
 export interface QQRouterSink {
@@ -128,6 +112,11 @@ export interface QQChannelOptions {
   logger?: HostLogger
   /** 启动重试的退避等待；测试注入即时解析，不把 1s/2s 写进墙钟。缺省真定时器。 */
   retrySleep?: (ms: number) => Promise<void>
+  /**
+   * 出站 part 传输失败重试的退避等待；缺省真定时器。测试注入即时解析，
+   * 避免把 500/1000ms 写进墙钟（决策 2026-11-23-im-send-auto-retry）。
+   */
+  sendRetrySleep?: (ms: number) => Promise<void>
 }
 
 interface StartupGate {
@@ -173,6 +162,7 @@ export class QQChannel implements ImChannel {
   private readonly now: () => number
   private readonly logger: HostLogger | undefined
   private readonly retrySleep: (ms: number) => Promise<void>
+  private readonly sendRetrySleep: (ms: number) => Promise<void>
 
   private bot: QqBotLike | undefined
   private ready: StartupGate | undefined
@@ -205,6 +195,7 @@ export class QQChannel implements ImChannel {
     this.now = options.now
     this.logger = options.logger
     this.retrySleep = options.retrySleep ?? qqStartRetrySleep
+    this.sendRetrySleep = options.sendRetrySleep ?? imSendRetrySleep
   }
 
   async start(signal: AbortSignal): Promise<void> {
@@ -397,6 +388,9 @@ export class QQChannel implements ImChannel {
    * 单条发送失败必须上抛：静默吞掉会让「模型答了但用户没收到」变成不可见的故障。
    * markdown 能力是账号级配置：没有该能力的机器人发 msg_type=2 会被平台拒绝，
    * 因此降级到 `sendText` 而不是让整轮回复失败（审查 P1-4）。
+   *
+   * 传输失败在这里有界重试（决策 2026-11-23-im-send-auto-retry）：已经成功的
+   * part 不会重发，重试只覆盖当前这一条。
    */
   private async sendTextPart(
     bot: QqBotLike,
@@ -406,23 +400,35 @@ export class QQChannel implements ImChannel {
     index: number,
     total: number,
   ): Promise<string | undefined> {
-    try {
-      const sent = this.markdownSupport
-        ? await bot.sendMarkdown(reply, text)
-        : await bot.sendText(reply, text)
-      return nonEmpty(sent.id)
-    } catch (error) {
-      throw new QQChannelError(
-        'QQ_SEND_FAILED',
-        `qq send part ${index + 1}/${total} to ${this.peerLabel(target)} failed: ${messageOf(error)}`,
-        { cause: error },
-      )
-    }
+    return withImSendRetry({
+      attempts: IM_SEND_ATTEMPTS,
+      baseDelayMs: IM_SEND_RETRY_BASE_DELAY_MS,
+      run: async () => {
+        try {
+          const sent = this.markdownSupport
+            ? await bot.sendMarkdown(reply, text)
+            : await bot.sendText(reply, text)
+          return nonEmpty(sent.id)
+        } catch (error) {
+          throw new QQChannelError(
+            'QQ_SEND_FAILED',
+            `qq send part ${index + 1}/${total} to ${this.peerLabel(target)} failed: ${messageOf(error)}`,
+            { cause: error, retryable: true },
+          )
+        }
+      },
+      isRetryable: (error) => error instanceof QQChannelError && error.retryable,
+      sleep: this.sendRetrySleep,
+      onRetry: (error, failedAttempt, delayMs) => {
+        this.noteSendRetry('text', target, index, total, failedAttempt, delayMs, error)
+      },
+    })
   }
 
   /**
    * 媒体发送：源与落点先解析，再按 kind 调 SDK 的便捷方法。缺方法/缺源是
-   * 可操作错误（QQChannelError 原样上抛），平台拒绝才是 QQ_SEND_FAILED 包装。
+   * 可操作错误（QQChannelError 原样上抛，不重试），平台拒绝才是 QQ_SEND_FAILED
+   * 包装并交给有界重试。
    */
   private async sendMediaPart(
     bot: QqBotLike,
@@ -431,17 +437,44 @@ export class QQChannel implements ImChannel {
     part: OutboundMediaPart,
   ): Promise<string | undefined> {
     const source = mediaSourceOf(part)
-    try {
-      const sent = await qqSendMedia(bot, reply, part, source)
-      return nonEmpty(sent.message?.id)
-    } catch (error) {
-      if (error instanceof QQChannelError) throw error
-      throw new QQChannelError(
-        'QQ_SEND_FAILED',
-        `qq send ${part.kind} part ${part.index + 1}/${part.total} to ${this.peerLabel(target)} failed: ${messageOf(error)}`,
-        { cause: error },
-      )
-    }
+    return withImSendRetry({
+      attempts: IM_SEND_ATTEMPTS,
+      baseDelayMs: IM_SEND_RETRY_BASE_DELAY_MS,
+      run: async () => {
+        try {
+          const sent = await qqSendMedia(bot, reply, part, source)
+          return nonEmpty(sent.message?.id)
+        } catch (error) {
+          if (error instanceof QQChannelError) throw error
+          throw new QQChannelError(
+            'QQ_SEND_FAILED',
+            `qq send ${part.kind} part ${part.index + 1}/${part.total} to ${this.peerLabel(target)} failed: ${messageOf(error)}`,
+            { cause: error, retryable: true },
+          )
+        }
+      },
+      isRetryable: (error) => error instanceof QQChannelError && error.retryable,
+      sleep: this.sendRetrySleep,
+      onRetry: (error, failedAttempt, delayMs) => {
+        this.noteSendRetry(part.kind, target, part.index, part.total, failedAttempt, delayMs, error)
+      },
+    })
+  }
+
+  /** 重试必须留痕：模型不再负责重发，排障只能靠这条日志。 */
+  private noteSendRetry(
+    kind: string,
+    target: ImTarget,
+    index: number,
+    total: number,
+    failedAttempt: number,
+    delayMs: number,
+    error: unknown,
+  ): void {
+    this.logger?.warn?.(
+      `dsh-soulmojito im qq/${this.accountId}: send ${kind} part ${index + 1}/${total} to ${this.peerLabel(target)} `
+        + `failed transiently; retrying in ${delayMs}ms (attempt ${failedAttempt + 1}/${IM_SEND_ATTEMPTS}): ${messageOf(error)}`,
+    )
   }
 
   /** 日志里的对端标签：openid 不进日志环/面板，只出现稳定 alias。 */
@@ -631,60 +664,6 @@ export function replyTargetOf(target: ImTarget): QqReplyTarget {
 
 /* ------------------------------- 出站媒体 ------------------------------- */
 
-/** 媒体源：localPath 优先；url 只给图片/视频，由平台自己抓取，本插件不下载。 */
-function mediaSourceOf(part: OutboundMediaPart): QqMediaSource {
-  const localPath = nonEmpty(part.localPath)
-  if (localPath !== undefined) return { localPath }
-  const url = nonEmpty(part.url)
-  if (url === undefined) {
-    throw new QQChannelError(
-      'QQ_SEND_FAILED',
-      `qq ${part.kind} part ${part.index + 1}/${part.total} carries neither localPath nor url`,
-    )
-  }
-  if (part.kind !== 'image' && part.kind !== 'video') {
-    throw new QQChannelError(
-      'QQ_SEND_FAILED',
-      `qq ${part.kind} parts must be sent from a local file; this adapter never downloads remote urls`,
-    )
-  }
-  return { url }
-}
-
-/** 按 kind 调对应的便捷方法；方法缺失是 build 差异，报文直接点名并指向面板。 */
-async function qqSendMedia(
-  bot: QqBotLike,
-  reply: QqReplyTarget,
-  part: OutboundMediaPart,
-  source: QqMediaSource,
-): Promise<QqMediaSendResult> {
-  switch (part.kind) {
-    case 'image':
-      if (bot.sendImage === undefined) throw qqMissingMediaMethod('sendImage')
-      return await bot.sendImage(reply, source)
-    case 'video':
-      if (bot.sendVideo === undefined) throw qqMissingMediaMethod('sendVideo')
-      return await bot.sendVideo(reply, source)
-    case 'voice':
-      // 官方 d.ts 的 sendVoice 只认 onProgress，没有 content 参数；说明文字
-      // 由 planDeliveries 单独发一条。
-      if (bot.sendVoice === undefined) throw qqMissingMediaMethod('sendVoice')
-      return await bot.sendVoice(reply, source)
-    case 'file': {
-      if (bot.sendFile === undefined) throw qqMissingMediaMethod('sendFile')
-      const name = nonEmpty(part.name)
-      return await bot.sendFile(reply, source, name === undefined ? {} : { fileName: name })
-    }
-  }
-}
-
-function qqMissingMediaMethod(method: string): QQChannelError {
-  return new QQChannelError(
-    'QQ_SEND_FAILED',
-    `this qqbot-nodejs build exposes no ${method}(); reinstall the runtime from the IM panel`,
-  )
-}
-
 function requireSecret(secret: Readonly<Record<string, string>>, key: string, accountId: string): string {
   const value = secret[key]
   if (typeof value !== 'string' || value.trim() === '') {
@@ -710,12 +689,6 @@ function platformAtOf(timestamp: string): number | undefined {
   if (!Number.isFinite(value) || value <= 0) return undefined
   if (value < 1e11) return Math.round(value * 1000)
   return value
-}
-
-function nonEmpty(value: string | undefined): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' ? undefined : trimmed
 }
 
 /**

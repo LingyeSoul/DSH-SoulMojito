@@ -74,6 +74,7 @@
 - [`2026-10-31-im-chat-projection.md`](../decisions/2026-10-31-im-chat-projection.md) — IM 对话投影进 Tavern 楼层：入站 relay 与成功 `im_send` 成为可检索聊天历史与记忆证据
 - [`2026-10-31-im-body-mutations-disabled.md`](../decisions/2026-10-31-im-body-mutations-disabled.md) — IM 绑定会话禁用正文编辑/重生成/候选切换（只读查看保留）
 - [`2026-10-31-weixin-send-queue.md`](../decisions/2026-10-31-weixin-send-queue.md) — 微信出站队列：面板可配发送间隔、窗口/冷却主动等待并重试一次、排队回执带排期
+- [`2026-11-23-im-send-auto-retry.md`](../decisions/2026-11-23-im-send-auto-retry.md) — IM 出站失败改为插件有界重试（每 part 3 次 / 500ms+1000ms 退避）：微信/QQ/OneBot 只重试瞬时传输错误，模型禁止重发同一条消息
 - [`2026-10-31-im-owner-designation.md`](../decisions/2026-10-31-im-owner-designation.md) — IM 会话主人：每 peer 至多一位、主人/发言人值只存 `snd-` 哈希、头部 `owner=1`/`ownerItems` 权威标记与正文防伪造
 - [`2026-11-01-im-global-owner-and-commands.md`](../decisions/2026-11-01-im-global-owner-and-commands.md) — IM 账号级全局主人（微信排除）与仅全局主人可用的 `/status` `/bind` `/unbind` `/help` 指令；指令由插件执行、不进入模型会话
 - [`2026-11-09-im-group-bind-allowlist.md`](../decisions/2026-11-09-im-group-bind-allowlist.md) — IM 群聊白名单自举：全局主人在群聊里发 `/bind` 把当前群加入 `groupAllow`，带 `sessionId` 时同时绑定；其他指令与名单外成员仍静默

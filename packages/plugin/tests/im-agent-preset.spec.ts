@@ -129,15 +129,17 @@ describe('AgentTavernIM prompt', () => {
     expect(text).toContain('replyTo')
   })
 
-  it('documents queued receipts and leaves pacing/retry to the plugin', () => {
+  it('documents queued receipts and leaves send retries to the plugin', () => {
     const text = imModePromptText()
     expect(text).toContain('status: "queued"')
     expect(text).toContain('scheduledAt')
     expect(text).toContain('不要宣称已经发出')
     expect(text).toContain('im_time')
-    expect(text).toContain('WEIXIN_THROTTLED')
-    // 预算窗口现在由插件排队等待：旧的「立刻失败、本轮别重试」口径必须消失，
-    // 更不能把 WEIXIN_SEND_BUDGET_EXHAUSTED 当成模型要处理的错误。
+    // 发送失败由插件有界重试；模型不得重发同一条消息（2026-11-23-im-send-auto-retry）。
+    expect(text).toContain('发送失败由插件自动重试')
+    expect(text).toContain('不要因为发送失败就重发同一条消息')
+    expect(text).not.toContain('修正后重试一次')
+    expect(text).not.toContain('WEIXIN_THROTTLED')
     expect(text).not.toContain('WEIXIN_SEND_BUDGET_EXHAUSTED')
   })
 
