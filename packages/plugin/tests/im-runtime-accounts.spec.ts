@@ -121,10 +121,6 @@ describe('im runtime account lifecycle', () => {
           [peerKey]: { sessionId: 'session-a', scope: 'private', boundBy: 'manual', createdAt: new Date(0).toISOString() },
           [otherKey]: { sessionId: 'session-b', scope: 'private', boundBy: 'manual', createdAt: new Date(0).toISOString() },
         },
-        imPendingPeers: {
-          [peerKey]: { lastAt: 1 },
-          [otherKey]: { lastAt: 2 },
-        },
         imAccountOwners: {
           'onebot:10001': { id: 'snd-aaaaaaaaaa', name: '', setAt: new Date(0).toISOString() },
           'onebot:20002': { id: 'snd-bbbbbbbbbb', name: '', setAt: new Date(0).toISOString() },
@@ -134,11 +130,9 @@ describe('im runtime account lifecycle', () => {
       expect(runtime.views()).toEqual([])
       expect(await store().readSecret('onebot', '10001')).toBeUndefined()
       const state = await db.getState()
-      // 账号没了，它的绑定与待办一起删；另一个账号的记录不受影响。
+      // 账号没了，它的绑定一起删；另一个账号的记录不受影响。
       expect(state.imPeers?.[peerKey]).toBeUndefined()
-      expect(state.imPendingPeers?.[peerKey]).toBeUndefined()
       expect(state.imPeers?.[otherKey]).toBeDefined()
-      expect(state.imPendingPeers?.[otherKey]).toBeDefined()
       // 账号级主人同样是死配置：被删账号的消失，另一个账号的保留。
       expect(state.imAccountOwners?.['onebot:10001']).toBeUndefined()
       expect(state.imAccountOwners?.['onebot:20002']?.id).toBe('snd-bbbbbbbbbb')

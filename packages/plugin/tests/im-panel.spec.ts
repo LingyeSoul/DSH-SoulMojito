@@ -109,6 +109,8 @@ const IM_I18N_KEYS = [
   'im.pending.hint',
   'im.pending.bind',
   'im.pending.lastAt',
+  'im.pending.blocked',
+  'im.pending.allowlisted',
   'im.owner.label',
   'im.owner.none',
   'im.owner.pick',
@@ -575,6 +577,9 @@ describe('IM channels panel (client-src source check)', () => {
       'pendingPeers',
       "t('im.pending.bind')",
       'onBindPending(peer, current)',
+      "t('im.pending.blocked')",
+      "t('im.pending.allowlisted')",
+      'result?.allowlisted',
       'onPatch({ groupRequireMention: event.target.checked })',
       "onBlur: () => onAllowCommit('private')",
       "onBlur: () => onAllowCommit('group')",
@@ -1038,6 +1043,27 @@ describe('IM channels panel (client-src source check)', () => {
       onRebind: () => {}, onBindPending: () => {}, onUnbind: () => {}, onSetOwner: () => {},
     }))
     expect(peers.classNames).toContain('dt-settings-band dt-im-bindings')
+    // 未放行的群在待绑定区标明「绑定会加入白名单」：面板不能让用户以为
+    // 绑定后仍需手动填群 id。
+    const pendingGroup = collectNode(components.ImPeersBand({
+      peers: [],
+      pendingPeers: [{
+        key: 'qq:1024:group:group-openid',
+        alias: 'peer-abcdef0123',
+        channel: 'qq',
+        accountId: '1024',
+        scope: 'group',
+        peerId: 'group-openid',
+        lastAt: '2026-11-25T00:00:00.000Z',
+        senderName: '小明',
+        accessAllowed: false,
+      }],
+      owners: {}, senders: {}, sharedSessions: new Set(), currentSession: 'session-current', sessionLabel: () => '', busy: '',
+      onRebind: () => {}, onBindPending: () => {}, onUnbind: () => {}, onSetOwner: () => {},
+    }))
+    expect(pendingGroup.texts.join('\n')).toContain('im.scope.group')
+    expect(pendingGroup.texts).toContain('im.pending.blocked')
+    expect(pendingGroup.texts).toContain('im.pending.bind')
     const settings = collectNode(components.ImSettingsBand({
       settings: { groupRequireMention: true, privateAllow: [], groupAllow: [] },
       allowDraft: { private: null, group: null }, busy: '', onPatch: () => {}, onAllowDraft: () => {}, onAllowCommit: () => {},

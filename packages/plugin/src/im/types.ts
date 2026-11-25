@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import type { ImScope } from '../../../tavern-store/src/index.js'
 
-export type { ImAccessMode, ImOwnerEntry, ImPeerBinding, ImPendingPeer, ImScope, ImSenderEntry, ImSettings } from '../../../tavern-store/src/index.js'
+export type { ImAccessMode, ImOwnerEntry, ImPeerBinding, ImScope, ImSenderEntry, ImSettings } from '../../../tavern-store/src/index.js'
 export {
   DEFAULT_IM_SETTINGS,
   imAccountKey,
@@ -31,6 +31,18 @@ export {
 } from '../../../tavern-store/src/index.js'
 
 export type ImChannelId = 'qq' | 'weixin' | 'onebot'
+
+/**
+ * 未绑定对端的进程内待办：对端发来消息但还没有绑定会话时记一条，面板据此显示
+ * 「未绑定对端」并让用户一键绑到当前会话。**只存在于运行时内存**：重启即失，
+ * 不写 `state.json`——未绑定的陌生人不是持久事实，只有绑定才落盘。
+ */
+export interface ImPendingPeer {
+  /** 最近一次入站时间（epoch ms）。 */
+  lastAt: number
+  /** 平台给出的显示名；私聊没有昵称时缺省（绝不拿 openid 充数）。 */
+  senderName?: string
+}
 
 /** AgentTavernIM preset id declared by `cordis.patch.yml` (`preset-agent-tavern-im`). */
 export const AGENT_TAVERN_IM_PRESET_ID = 'agent-tavern-im'

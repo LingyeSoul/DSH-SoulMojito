@@ -14,7 +14,7 @@ import { QQBindError } from '../im/qq/bind.js'
 import { QQChannelError } from '../im/qq/channel.js'
 import { installQqRuntime } from '../im/qq/install.js'
 import { qqRuntimeStatus, QqRuntimeError } from '../im/qq/sdk.js'
-import { applyImSettingsPatch, ImSettingsError } from '../im/settings.js'
+import { applyImSettingsPatch, imAccessAllows, ImSettingsError } from '../im/settings.js'
 import { IM_SENDER_HASH_PREFIX, imSenderHash, isImSenderHash } from '../im/owner.js'
 import type { ImLogLevel } from '../im/log.js'
 import { ImStore, ImStoreError } from '../im/store.js'
@@ -48,6 +48,7 @@ export async function handleImApi(
   if (method === 'GET' && route === 'im') {
     const state = await db.getState()
     const disabled = imDisabledByEnv()
+    const settings = state.imSettings ?? DEFAULT_IM_SETTINGS
     return sendJson(res, 200, {
       ok: true,
       disabled,
@@ -55,7 +56,7 @@ export async function handleImApi(
       reasons: disabled
         ? ['DSH_SOULMOJITO_DISABLE_IM is set']
         : (runtime?.capabilities.reasons ?? ['IM runtime was not mounted in this host process']),
-      settings: state.imSettings ?? DEFAULT_IM_SETTINGS,
+      settings,
       peers: peerRows(state.imPeers).map((peer) => {
         const live = runtime?.isSessionLive?.(peer.sessionId)
         return { ...peer, ...(live === undefined ? {} : { live }) }
@@ -69,9 +70,10 @@ export async function handleImApi(
       // 「行为」页的全局主人选择器只认这两块；微信账号不进投影（不接受指定）。
       accountOwners: accountOwnerRows(state.imAccountOwners),
       accountSenders: accountSenderRows(state.imSenders, state.imPeers),
-      // 未绑定对端：面板「待绑定」表的数据源。对端发过消息但还没绑会话时出现，
-      // 绑定成功后从这张表移除。
-      pendingPeers: pendingPeerRows(state.imPendingPeers),
+      // 未绑定对端：进程内待办（决策 2026-11-25-im-group-discovery），面板「待绑定」
+      // 表的数据源。对端发过消息但还没绑会话时出现，绑定成功后由 POST im/peers 清掉；
+      // 重启即空——未绑定的陌生人不是持久事实，不写 state.json。
+      pendingPeers: pendingPeerRows(runtime?.pendingPeers?.(), settings, state.imPeers),
       // 账号清单是 store 的事实、状态是运行时的投影：只列内存通道会让重启前的
       // 账号在面板上凭空消失，也会让「已配置但未连上」显示成不存在。
       channels: await channelViews(runtime, state.imPeers),
@@ -284,15 +286,22 @@ export async function handleImApi(
       boundBy: 'manual',
       createdAt: new Date().toISOString(),
     }
+    let allowlisted = false
     const next = await db.updateState((current) => {
-      const pending = { ...(current.imPendingPeers ?? {}) }
-      // 绑上即从「未绑定对端」待办里移除。
-      delete pending[key]
+      // 群聊绑定顺带放行：面板选中的群可能还没进 allowlist；不写这一笔，
+      // 绑定完成后入站仍会被访问控制丢掉（与 `/bind` 同口径，幂等）。
+      const currentSettings = current.imSettings ?? DEFAULT_IM_SETTINGS
+      const writeAllow = scope === 'group' && !currentSettings.groupAllow.includes(peerId)
+      allowlisted = writeAllow
       return {
         imPeers: { ...(current.imPeers ?? {}), [key]: binding },
-        imPendingPeers: pending,
+        ...(writeAllow
+          ? { imSettings: { ...currentSettings, groupAllow: [...currentSettings.groupAllow, peerId] } }
+          : {}),
       }
     })
+    // 绑上即从进程内待办移除：待办不落盘，不能靠 updateState 顺带删。
+    runtime?.forgetPendingPeer?.(key)
     // The tool surface caches the bound-session set for a single step; drop it
     // so the newly bound session exposes im_* on its very next step.
     invalidateImToolBindingCache()
@@ -304,7 +313,8 @@ export async function handleImApi(
     return sendJson(res, 200, {
       ok: true,
       peer: { key, ...binding },
-      pendingPeers: pendingPeerRows(next.imPendingPeers),
+      allowlisted,
+      pendingPeers: pendingPeerRows(runtime?.pendingPeers?.(), next.imSettings ?? DEFAULT_IM_SETTINGS, next.imPeers),
       ...(presetSwitch === undefined ? {} : { presetSwitch }),
     })
   }
@@ -513,7 +523,11 @@ function accountSenderRows(
 }
 
 /** 未绑定对端投影：面板按 alias 显示，点击时用 channel/accountId/scope/peerId 提交绑定。 */
-function pendingPeerRows(pending: Record<string, ImPendingPeer> | undefined): Array<{
+function pendingPeerRows(
+  pending: Record<string, ImPendingPeer> | undefined,
+  settings: ImSettings,
+  boundPeers: Record<string, ImPeerBinding> | undefined,
+): Array<{
   key: string
   alias: string
   channel: string
@@ -522,6 +536,8 @@ function pendingPeerRows(pending: Record<string, ImPendingPeer> | undefined): Ar
   peerId: string
   lastAt: string
   senderName?: string
+  /** 当前访问控制是否放行；未放行的群在面板上会提示绑定后自动入白名单。 */
+  accessAllowed: boolean
 }> {
   const rows: Array<{
     key: string
@@ -532,8 +548,11 @@ function pendingPeerRows(pending: Record<string, ImPendingPeer> | undefined): Ar
     peerId: string
     lastAt: string
     senderName?: string
+    accessAllowed: boolean
   }> = []
   for (const [key, entry] of Object.entries(pending ?? {})) {
+    // 绑定的读写之间存在窗口：投影以绑定为准，绝不再列一条「未绑定」。
+    if (boundPeers?.[key] !== undefined) continue
     // 归一化已丢弃越界时间；这里再挡一层，手改/旧数据不能让 toISOString() 抛错。
     if (!Number.isFinite(entry.lastAt) || entry.lastAt < 0 || entry.lastAt > IM_MAX_TIMESTAMP_MS) continue
     const parts = imPeerKeyParts(key)
@@ -548,6 +567,7 @@ function pendingPeerRows(pending: Record<string, ImPendingPeer> | undefined): Ar
       peerId: parts.peerId,
       lastAt: new Date(entry.lastAt).toISOString(),
       ...(entry.senderName === undefined ? {} : { senderName: entry.senderName }),
+      accessAllowed: imAccessAllows(settings, scope, parts.peerId),
     })
   }
   return rows.sort((left, right) => right.lastAt.localeCompare(left.lastAt))

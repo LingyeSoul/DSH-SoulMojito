@@ -1859,22 +1859,6 @@ function normalizeImPeers(value) {
   }
   return result;
 }
-function normalizeImPendingPeers(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-  const result = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const record = entry;
-    const lastAt = record["lastAt"];
-    if (typeof lastAt !== "number" || !Number.isFinite(lastAt) || lastAt < 0 || lastAt > IM_MAX_TIMESTAMP_MS) continue;
-    const senderName = record["senderName"];
-    result[key] = {
-      lastAt,
-      ...typeof senderName === "string" && senderName.trim() !== "" ? { senderName: senderName.trim() } : {}
-    };
-  }
-  return result;
-}
 function normalizeImSenders(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   const result = {};
@@ -2943,7 +2927,6 @@ var DEFAULT_STATE = {
   mods: { enabled: {} },
   imSettings: structuredClone(DEFAULT_IM_SETTINGS),
   imPeers: {},
-  imPendingPeers: {},
   imSenders: {},
   imOwners: {},
   imAccountOwners: {}
@@ -4300,7 +4283,6 @@ var TavernStore = class _TavernStore {
       memoryEmbedding: normalizeMemoryEmbedding(parsed.memoryEmbedding),
       imSettings: normalizeImSettings(parsed.imSettings),
       imPeers: normalizeImPeers(parsed.imPeers),
-      imPendingPeers: normalizeImPendingPeers(parsed.imPendingPeers),
       imSenders: normalizeImSenders(parsed.imSenders),
       imOwners: normalizeImOwners(parsed.imOwners),
       imAccountOwners: normalizeImAccountOwners(parsed.imAccountOwners)

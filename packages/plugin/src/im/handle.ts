@@ -15,7 +15,7 @@ import { envCompat } from '../env-compat.js'
 import type { ImLogQuery, ImLogSnapshot } from './log.js'
 import type { ImMessageRefEntry } from './refs.js'
 import type { ImSessionCapabilities } from './session-host.js'
-import type { ImAccountRef, ImBindStatus, ImChannelId, ImChannelView, ImOutboundMedia, ImSendOutcome, ImSendStatusView, ImSettings } from './types.js'
+import type { ImAccountRef, ImBindStatus, ImChannelId, ImChannelView, ImOutboundMedia, ImPendingPeer, ImSendOutcome, ImSendStatusView, ImSettings } from './types.js'
 
 /** bundle 间互见契约 key（不得变更）。 */
 export const IM_RUNTIME_KEY = 'dsh-soulmojito:im-runtime'
@@ -63,6 +63,13 @@ export interface ImRuntimeHandle {
    * 没有日志面（测试假件）。
    */
   logs?(query: ImLogQuery): ImLogSnapshot
+  /**
+   * 未绑定对端的进程内待办快照（决策 2026-11-25-im-group-discovery）：只活在
+   * 运行时内存，重启即空，不写 `state.json`。可选：测试假件可以没有待办表。
+   */
+  pendingPeers?(): Record<string, ImPendingPeer>
+  /** 绑定成功或账号解绑后清掉一个待办；不存在是空操作。 */
+  forgetPendingPeer?(peerKey: string): void
   /** 登记或更新一个账号：密钥落盘后按通道适配器启动。 */
   upsertAccount(account: ImAccountRef, secret: Record<string, string>): Promise<void>
   /** 停通道并删账号与密钥；账号原本不存在时返回 false。 */

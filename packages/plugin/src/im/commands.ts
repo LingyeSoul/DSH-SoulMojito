@@ -129,6 +129,10 @@ export interface ImCommandDeps {
   /** `/bind` 之后的 IM 预设切换；缺省时回执说明「预设未切换」。 */
   applyImPreset?: (sessionId: string) => Promise<ImPresetSwitchResult>
   log?: ImLogSink
+  /** 进程内未绑定待办：`/unbind` 用它判断「只在待办里」的对端。 */
+  hasPendingPeer?: (peerKey: string) => boolean
+  /** `/bind` 或 `/unbind` 成功后移除进程内待办；缺省时视为没有待办表（测试假件）。 */
+  forgetPendingPeer?: (peerKey: string) => void
 }
 
 /** 路由能提供的全部接线；`handleImCommandIfAny` 用它避免 router 里再拼一份字面量。 */
@@ -147,6 +151,12 @@ export interface ImCommandInput {
   alias: string
 }
 
+/** 路由把进程内待办表按这两个动作交给指令面；缺省表示没有待办表。 */
+export interface ImPendingPeerAccess {
+  has(peerKey: string): boolean
+  forget(peerKey: string): void
+}
+
 /**
  * 路由的唯一指令入口：文本不是指令时返回 false（继续走缓冲/合流），是则执行并
  * 返回 true。提及剥离、去重、访问控制、主人校验与回执都收在本模块，router 只
@@ -154,6 +164,7 @@ export interface ImCommandInput {
  */
 export async function handleImCommandIfAny(
   wiring: ImCommandWiring,
+  pendingPeers: ImPendingPeerAccess | undefined,
   inbound: ImInbound,
   peerKey: string,
   sendNotice: ImCommandDeps['sendNotice'],
@@ -167,6 +178,12 @@ export async function handleImCommandIfAny(
     ...(wiring.sendStatuses === undefined ? {} : { sendStatuses: wiring.sendStatuses }),
     ...(wiring.applyImPreset === undefined ? {} : { applyImPreset: wiring.applyImPreset }),
     ...(wiring.log === undefined ? {} : { log: wiring.log }),
+    ...(pendingPeers === undefined
+      ? {}
+      : {
+        hasPendingPeer: (key: string) => pendingPeers.has(key),
+        forgetPendingPeer: (key: string) => { pendingPeers.forget(key) },
+      }),
   }, {
     inbound,
     peerKey,
@@ -292,14 +309,11 @@ async function bindReply(
       denied = true
       return {}
     }
-    const pending = { ...(current.imPendingPeers ?? {}) }
-    delete pending[input.peerKey]
     const currentSettings = current.imSettings ?? DEFAULT_IM_SETTINGS
     const writeAllow = isGroup && !currentSettings.groupAllow.includes(input.inbound.peerId)
-    if (writeAllow) added = true
+    added = writeAllow
     return {
       imPeers: { ...(current.imPeers ?? {}), [input.peerKey]: binding },
-      imPendingPeers: pending,
       // 只在需要时写设置：已经入名单的群不因为一次改绑多写一份 settings。
       ...(writeAllow
         ? { imSettings: { ...currentSettings, groupAllow: [...currentSettings.groupAllow, input.inbound.peerId] } }
@@ -311,6 +325,8 @@ async function bindReply(
     deps.log?.note('warn', `denied IM command /bind from ${input.alias}: the access policy changed before the write`)
     return IM_COMMAND_DENIED
   }
+  // 绑定成功才清待办：待办只在内存里，不能靠 updateState 的回调顺带删。
+  deps.forgetPendingPeer?.(input.peerKey)
   deps.log?.note('info', `bound ${input.alias} to a session by /bind (boundBy=command)`)
   const preset = await presetNoteOf(deps, sessionId, input.alias)
   const allowNote = added ? `；${IM_COMMAND_GROUP_ALLOWED}` : ''
@@ -389,19 +405,20 @@ async function presetNoteOf(deps: ImCommandDeps, sessionId: string, alias: strin
   }
 }
 
-/** `/unbind`：同时清掉绑定与未绑定待办；两者都不存在时如实回「未绑定」。 */
+/** `/unbind`：同时清掉绑定与进程内待办；两者都不存在时如实回「未绑定」。 */
 async function unbindReply(deps: ImCommandDeps, input: ImCommandInput): Promise<string> {
   const state = await deps.db.getState()
-  if (state.imPeers?.[input.peerKey] === undefined && state.imPendingPeers?.[input.peerKey] === undefined) {
-    return IM_COMMAND_UNBOUND_NONE
+  const bound = state.imPeers?.[input.peerKey] !== undefined
+  const pending = bound ? false : deps.hasPendingPeer?.(input.peerKey) === true
+  if (!bound && !pending) return IM_COMMAND_UNBOUND_NONE
+  if (bound) {
+    await deps.db.updateState((current) => {
+      const peers = { ...(current.imPeers ?? {}) }
+      delete peers[input.peerKey]
+      return { imPeers: peers }
+    })
   }
-  await deps.db.updateState((current) => {
-    const peers = { ...(current.imPeers ?? {}) }
-    const pending = { ...(current.imPendingPeers ?? {}) }
-    delete peers[input.peerKey]
-    delete pending[input.peerKey]
-    return { imPeers: peers, imPendingPeers: pending }
-  })
+  deps.forgetPendingPeer?.(input.peerKey)
   invalidateImToolBindingCache()
   deps.log?.note('info', `unbound ${input.alias} by /unbind`)
   return IM_COMMAND_UNBOUND_OK

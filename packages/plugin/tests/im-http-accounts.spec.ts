@@ -13,7 +13,7 @@ import { ImStore, ImStoreError } from '../src/im/store.js'
 import type { ImRuntime } from '../src/im/runtime.js'
 import { WeixinBindError } from '../src/im/weixin/bind.js'
 import { WeixinChannelError } from '../src/im/weixin/channel.js'
-import type { ImAccountRef, ImSettings } from '../src/im/types.js'
+import type { ImAccountRef, ImPendingPeer, ImSettings } from '../src/im/types.js'
 import { imPeerAlias, imPeerKey } from '../src/im/types.js'
 
 let root: string
@@ -188,12 +188,15 @@ describe('im account routes', () => {
 
   it('lists unbound senders and binds one to a native session id', async () => {
     const key = imPeerKey('onebot', '10001', 'private', 'u1')
-    await db.patchState({
-      imPendingPeers: {
-        [key]: { lastAt: 1_700_000_000_000, senderName: '小明' },
-      },
-    })
-    const runtime = { ...runtimeOf(), applyImPreset: async () => ({ applied: true }) }
+    const pending: Record<string, ImPendingPeer> = {
+      [key]: { lastAt: 1_700_000_000_000, senderName: '小明' },
+    }
+    const runtime = {
+      ...runtimeOf(),
+      applyImPreset: async () => ({ applied: true }),
+      pendingPeers: () => pending,
+      forgetPendingPeer: (peerKey: string) => { delete pending[peerKey] },
+    }
     const listed = await call(undefined, '/api/dsh-soulmojito/im', 'im', 'GET', runtime)
     expect(listed.body['pendingPeers']).toEqual([{
       key,
@@ -204,6 +207,7 @@ describe('im account routes', () => {
       peerId: 'u1',
       lastAt: new Date(1_700_000_000_000).toISOString(),
       senderName: '小明',
+      accessAllowed: false,
     }])
 
     const bound = await call({
@@ -221,8 +225,48 @@ describe('im account routes', () => {
       scope: 'private',
       boundBy: 'manual',
     })
-    // 绑定成功后从「未绑定对端」待办里移除。
-    expect(state.imPendingPeers?.[key]).toBeUndefined()
+    // 绑定成功后从进程内待办移除（不写 state）。
+    expect(pending[key]).toBeUndefined()
+  })
+
+  it('binds an unapproved group and adds it to the group allowlist once', async () => {
+    const key = imPeerKey('qq', '1024', 'group', 'group-openid')
+    const pending: Record<string, ImPendingPeer> = {
+      [key]: { lastAt: 1_700_000_000_000, senderName: '小明' },
+    }
+    const runtime = {
+      ...runtimeOf(),
+      applyImPreset: async () => ({ applied: true }),
+      pendingPeers: () => pending,
+      forgetPendingPeer: (peerKey: string) => { delete pending[peerKey] },
+    }
+    // 默认 groupMode=allowlist 且名单为空：面板先把群列成「未放行」。
+    const listed = await call(undefined, '/api/dsh-soulmojito/im', 'im', 'GET', runtime)
+    const rows = listed.body['pendingPeers'] as Array<{ key: string; accessAllowed: boolean }>
+    expect(rows.find((row) => row.key === key)?.accessAllowed).toBe(false)
+
+    const body = {
+      channel: 'qq',
+      accountId: '1024',
+      scope: 'group',
+      peerId: 'group-openid',
+      sessionId: 'session-native',
+    }
+    const bound = await call(body, '/api/dsh-soulmojito/im/peers', 'im/peers', 'POST', runtime)
+    expect(bound.statusCode).toBe(200)
+    expect(bound.body['allowlisted']).toBe(true)
+    expect(bound.body['pendingPeers']).toEqual([])
+    let state = await db.getState()
+    expect(state.imPeers?.[key]).toMatchObject({ sessionId: 'session-native', scope: 'group', boundBy: 'manual' })
+    // 待办只在内存：绑定成功即清，不写 state。
+    expect(pending[key]).toBeUndefined()
+    expect(state.imSettings?.groupAllow).toEqual(['group-openid'])
+
+    // 幂等：已放行的群再绑一次不重复写名单，回执也不声称「已加入」。
+    const again = await call({ ...body, sessionId: 'session-other' }, '/api/dsh-soulmojito/im/peers', 'im/peers', 'POST', runtime)
+    expect(again.body['allowlisted']).toBe(false)
+    state = await db.getState()
+    expect(state.imSettings?.groupAllow).toEqual(['group-openid'])
   })
 
   it('rejects a binding without a native session id', async () => {
@@ -549,7 +593,6 @@ describe('im owner routes', () => {
         },
         imOwners: {},
         imSenders: { [privateKey]: [{ id: peerSelf, name: '', lastAt: 1e300 }] },
-        imPendingPeers: {},
       }),
       updateState: async () => { throw new Error('GET must not write state') },
     } as unknown as TavernStore
@@ -570,12 +613,13 @@ describe('im owner routes', () => {
 
   it('drops an out-of-range pending peer timestamp and still answers GET im', async () => {
     const key = imPeerKey('onebot', '10001', 'private', 'pending-x')
-    await db.patchState({ imPendingPeers: { [key]: { lastAt: 1e300 } } })
-    const listed = await call(undefined, '/api/dsh-soulmojito/im', 'im', 'GET', runtimeOf())
+    const runtime = {
+      ...runtimeOf(),
+      pendingPeers: () => ({ [key]: { lastAt: 1e300 } }),
+    }
+    const listed = await call(undefined, '/api/dsh-soulmojito/im', 'im', 'GET', runtime)
     expect(listed.statusCode).toBe(200)
     expect(listed.body['pendingPeers']).toEqual([])
-    // 真实 store 再读也丢弃：不会在下次启动后复活。
-    expect((await db.getState()).imPendingPeers?.[key]).toBeUndefined()
   })
 
   it('filters an out-of-range pending peer in the projection layer', async () => {
@@ -585,10 +629,13 @@ describe('im owner routes', () => {
         imPeers: {},
         imOwners: {},
         imSenders: {},
-        imPendingPeers: { [key]: { lastAt: 1e300, senderName: 'pending raw' } },
       }),
       updateState: async () => { throw new Error('GET must not write state') },
     } as unknown as TavernStore
+    const runtime = {
+      ...runtimeOf(),
+      pendingPeers: () => ({ [key]: { lastAt: 1e300, senderName: 'pending raw' } }),
+    }
     const response = makeResponse()
     await handleImApi(
       makeRequest(undefined, 'http://localhost/api/dsh-soulmojito/im', 'GET'),
@@ -597,7 +644,7 @@ describe('im owner routes', () => {
       'im',
       'GET',
       fake,
-      runtimeOf(),
+      runtime,
     )
     expect(response.statusCode).toBe(200)
     const body = JSON.parse(response.chunks.join('')) as { pendingPeers?: unknown[] }

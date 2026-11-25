@@ -1387,9 +1387,11 @@
       'im.peers.unbind': '解绑',
       'im.peers.unbindConfirm': '解绑 {peer}？会话保留。',
       'im.pending.title': '未绑定对端',
-      'im.pending.hint': '这些对端给机器人发过消息但还没绑定。选中一个，把它绑到你正在看的会话。',
+      'im.pending.hint': '这些对端（含 QQ 群聊）给机器人发过消息但还没绑定。选中一个，把它绑到你正在看的会话；未放行的群会在绑定时自动加入群聊白名单。',
       'im.pending.bind': '绑定到当前会话',
       'im.pending.lastAt': '最近消息 {at}',
+      'im.pending.blocked': '当前访问控制不放行这个群；绑定到当前会话会同时加入群聊白名单。',
+      'im.pending.allowlisted': '已加入群聊白名单。',
       // 会话主人（决策 2026-10-31-im-owner-designation）：面板只显示哈希+昵称。
       'im.owner.label': '主人：{name}',
       'im.owner.none': '未指定',

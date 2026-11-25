@@ -18,6 +18,9 @@
               h('div', { className: 'dt-im-pending-copy' },
                 h('code', { className: 'dt-im-peer-key' }, peer.alias),
                 h('span', null, `${t(`im.channel.${peer.channel}`)} · ${t(peer.scope === 'group' ? 'im.scope.group' : 'im.scope.private')}${peer.senderName === undefined ? '' : ` · ${peer.senderName}`}`),
+                peer.accessAllowed === false && peer.scope === 'group'
+                  ? h('span', { className: 'dt-hint dt-im-pending-blocked' }, t('im.pending.blocked'))
+                  : null,
                 h('span', { className: 'dt-hint' }, t('im.pending.lastAt', { at: new Date(peer.lastAt).toLocaleString() }))),
               h(Button, {
                 size: 'sm',

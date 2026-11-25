@@ -417,13 +417,18 @@
         })
           .then((result) => {
             const preset = result?.presetSwitch
+            // 面板选中的未放行群在绑定时顺带写入白名单；回执必须让用户看见，
+            // 否则「绑定成功但消息仍被拒」会变成下一次困惑。
+            const allowNote = result?.allowlisted === true ? t('im.pending.allowlisted') : ''
             if (preset?.applied === true) {
-              setNotice(t('im.peers.presetApplied'))
+              setNotice(allowNote === '' ? t('im.peers.presetApplied') : `${t('im.peers.presetApplied')} ${allowNote}`)
             } else if (preset !== undefined) {
               const reason = String(preset.reason ?? '')
               // 会话未打开/正在跑：绑定已成功，等宿主补切；其它原因如实报错。
-              if (/running|not open/i.test(reason)) setNotice(t('im.peers.presetPending'))
+              if (/running|not open/i.test(reason)) setNotice(allowNote === '' ? t('im.peers.presetPending') : `${t('im.peers.presetPending')} ${allowNote}`)
               else setError(t('im.peers.presetFailed', { reason }))
+            } else if (allowNote !== '') {
+              setNotice(allowNote)
             }
             return reloadView()
           })

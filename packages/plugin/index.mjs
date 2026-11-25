@@ -174,22 +174,6 @@ function normalizeImPeers(value) {
   }
   return result;
 }
-function normalizeImPendingPeers(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-  const result = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const record = entry;
-    const lastAt = record["lastAt"];
-    if (typeof lastAt !== "number" || !Number.isFinite(lastAt) || lastAt < 0 || lastAt > IM_MAX_TIMESTAMP_MS) continue;
-    const senderName = record["senderName"];
-    result[key] = {
-      lastAt,
-      ...typeof senderName === "string" && senderName.trim() !== "" ? { senderName: senderName.trim() } : {}
-    };
-  }
-  return result;
-}
 function normalizeImSenders(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   const result = {};
@@ -3059,7 +3043,6 @@ var init_store = __esm({
       mods: { enabled: {} },
       imSettings: structuredClone(DEFAULT_IM_SETTINGS),
       imPeers: {},
-      imPendingPeers: {},
       imSenders: {},
       imOwners: {},
       imAccountOwners: {}
@@ -4331,7 +4314,6 @@ var init_store = __esm({
           memoryEmbedding: normalizeMemoryEmbedding(parsed.memoryEmbedding),
           imSettings: normalizeImSettings(parsed.imSettings),
           imPeers: normalizeImPeers(parsed.imPeers),
-          imPendingPeers: normalizeImPendingPeers(parsed.imPendingPeers),
           imSenders: normalizeImSenders(parsed.imSenders),
           imOwners: normalizeImOwners(parsed.imOwners),
           imAccountOwners: normalizeImAccountOwners(parsed.imAccountOwners)
@@ -16183,7 +16165,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("5bbdcad") : void 0;
+  const commit = true ? normalizeCommit("765cf48") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
@@ -58675,12 +58657,13 @@ async function handleImApi(req, res, url, route, method, db, runtime) {
   if (method === "GET" && route === "im") {
     const state = await db.getState();
     const disabled = imDisabledByEnv();
+    const settings = state.imSettings ?? DEFAULT_IM_SETTINGS;
     return sendJson(res, 200, {
       ok: true,
       disabled,
       available: !disabled && runtime !== void 0 && runtime.capabilities.available,
       reasons: disabled ? ["DSH_SOULMOJITO_DISABLE_IM is set"] : runtime?.capabilities.reasons ?? ["IM runtime was not mounted in this host process"],
-      settings: state.imSettings ?? DEFAULT_IM_SETTINGS,
+      settings,
       peers: peerRows(state.imPeers).map((peer) => {
         const live = runtime?.isSessionLive?.(peer.sessionId);
         return { ...peer, ...live === void 0 ? {} : { live } };
@@ -58694,9 +58677,10 @@ async function handleImApi(req, res, url, route, method, db, runtime) {
       // 「行为」页的全局主人选择器只认这两块；微信账号不进投影（不接受指定）。
       accountOwners: accountOwnerRows(state.imAccountOwners),
       accountSenders: accountSenderRows(state.imSenders, state.imPeers),
-      // 未绑定对端：面板「待绑定」表的数据源。对端发过消息但还没绑会话时出现，
-      // 绑定成功后从这张表移除。
-      pendingPeers: pendingPeerRows(state.imPendingPeers),
+      // 未绑定对端：进程内待办（决策 2026-11-25-im-group-discovery），面板「待绑定」
+      // 表的数据源。对端发过消息但还没绑会话时出现，绑定成功后由 POST im/peers 清掉；
+      // 重启即空——未绑定的陌生人不是持久事实，不写 state.json。
+      pendingPeers: pendingPeerRows(runtime?.pendingPeers?.(), settings, state.imPeers),
       // 账号清单是 store 的事实、状态是运行时的投影：只列内存通道会让重启前的
       // 账号在面板上凭空消失，也会让「已配置但未连上」显示成不存在。
       channels: await channelViews(runtime, state.imPeers),
@@ -58874,20 +58858,24 @@ ${outputTail}`
       boundBy: "manual",
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     };
+    let allowlisted = false;
     const next = await db.updateState((current) => {
-      const pending = { ...current.imPendingPeers ?? {} };
-      delete pending[key];
+      const currentSettings = current.imSettings ?? DEFAULT_IM_SETTINGS;
+      const writeAllow = scope === "group" && !currentSettings.groupAllow.includes(peerId);
+      allowlisted = writeAllow;
       return {
         imPeers: { ...current.imPeers ?? {}, [key]: binding },
-        imPendingPeers: pending
+        ...writeAllow ? { imSettings: { ...currentSettings, groupAllow: [...currentSettings.groupAllow, peerId] } } : {}
       };
     });
+    runtime?.forgetPendingPeer?.(key);
     invalidateImToolBindingCache();
     const presetSwitch = runtime?.applyImPreset === void 0 ? void 0 : await runtime.applyImPreset(sessionId);
     return sendJson(res, 200, {
       ok: true,
       peer: { key, ...binding },
-      pendingPeers: pendingPeerRows(next.imPendingPeers),
+      allowlisted,
+      pendingPeers: pendingPeerRows(runtime?.pendingPeers?.(), next.imSettings ?? DEFAULT_IM_SETTINGS, next.imPeers),
       ...presetSwitch === void 0 ? {} : { presetSwitch }
     });
   }
@@ -59032,9 +59020,10 @@ function accountSenderRows(senders, peers) {
   }
   return result;
 }
-function pendingPeerRows(pending) {
+function pendingPeerRows(pending, settings, boundPeers2) {
   const rows = [];
   for (const [key, entry] of Object.entries(pending ?? {})) {
+    if (boundPeers2?.[key] !== void 0) continue;
     if (!Number.isFinite(entry.lastAt) || entry.lastAt < 0 || entry.lastAt > IM_MAX_TIMESTAMP_MS) continue;
     const parts = imPeerKeyParts(key);
     if (parts === void 0) continue;
@@ -59047,7 +59036,8 @@ function pendingPeerRows(pending) {
       scope,
       peerId: parts.peerId,
       lastAt: new Date(entry.lastAt).toISOString(),
-      ...entry.senderName === void 0 ? {} : { senderName: entry.senderName }
+      ...entry.senderName === void 0 ? {} : { senderName: entry.senderName },
+      accessAllowed: imAccessAllows(settings, scope, parts.peerId)
     });
   }
   return rows.sort((left, right) => right.lastAt.localeCompare(left.lastAt));
@@ -64252,7 +64242,7 @@ function imMaskSessionId(sessionId) {
   const trimmed = sessionId.trim();
   return trimmed.length > 12 ? `${trimmed.slice(0, 8)}\u2026` : trimmed;
 }
-async function handleImCommandIfAny(wiring, inbound, peerKey, sendNotice) {
+async function handleImCommandIfAny(wiring, pendingPeers, inbound, peerKey, sendNotice) {
   if (!isImCommandText(inbound.text)) return false;
   await handleImCommand({
     db: wiring.db,
@@ -64261,7 +64251,13 @@ async function handleImCommandIfAny(wiring, inbound, peerKey, sendNotice) {
     sendNotice,
     ...wiring.sendStatuses === void 0 ? {} : { sendStatuses: wiring.sendStatuses },
     ...wiring.applyImPreset === void 0 ? {} : { applyImPreset: wiring.applyImPreset },
-    ...wiring.log === void 0 ? {} : { log: wiring.log }
+    ...wiring.log === void 0 ? {} : { log: wiring.log },
+    ...pendingPeers === void 0 ? {} : {
+      hasPendingPeer: (key) => pendingPeers.has(key),
+      forgetPendingPeer: (key) => {
+        pendingPeers.forget(key);
+      }
+    }
   }, {
     inbound,
     peerKey,
@@ -64349,14 +64345,11 @@ async function bindReply(deps, input, argument, accountKey, senderHash) {
       denied = true;
       return {};
     }
-    const pending = { ...current.imPendingPeers ?? {} };
-    delete pending[input.peerKey];
     const currentSettings = current.imSettings ?? DEFAULT_IM_SETTINGS;
     const writeAllow = isGroup && !currentSettings.groupAllow.includes(input.inbound.peerId);
-    if (writeAllow) added = true;
+    added = writeAllow;
     return {
       imPeers: { ...current.imPeers ?? {}, [input.peerKey]: binding },
-      imPendingPeers: pending,
       // 只在需要时写设置：已经入名单的群不因为一次改绑多写一份 settings。
       ...writeAllow ? { imSettings: { ...currentSettings, groupAllow: [...currentSettings.groupAllow, input.inbound.peerId] } } : {}
     };
@@ -64366,6 +64359,7 @@ async function bindReply(deps, input, argument, accountKey, senderHash) {
     deps.log?.note("warn", `denied IM command /bind from ${input.alias}: the access policy changed before the write`);
     return IM_COMMAND_DENIED;
   }
+  deps.forgetPendingPeer?.(input.peerKey);
   deps.log?.note("info", `bound ${input.alias} to a session by /bind (boundBy=command)`);
   const preset = await presetNoteOf(deps, sessionId, input.alias);
   const allowNote = added ? `\uFF1B${IM_COMMAND_GROUP_ALLOWED}` : "";
@@ -64415,16 +64409,17 @@ async function presetNoteOf(deps, sessionId, alias) {
 }
 async function unbindReply(deps, input) {
   const state = await deps.db.getState();
-  if (state.imPeers?.[input.peerKey] === void 0 && state.imPendingPeers?.[input.peerKey] === void 0) {
-    return IM_COMMAND_UNBOUND_NONE;
+  const bound = state.imPeers?.[input.peerKey] !== void 0;
+  const pending = bound ? false : deps.hasPendingPeer?.(input.peerKey) === true;
+  if (!bound && !pending) return IM_COMMAND_UNBOUND_NONE;
+  if (bound) {
+    await deps.db.updateState((current) => {
+      const peers = { ...current.imPeers ?? {} };
+      delete peers[input.peerKey];
+      return { imPeers: peers };
+    });
   }
-  await deps.db.updateState((current) => {
-    const peers = { ...current.imPeers ?? {} };
-    const pending = { ...current.imPendingPeers ?? {} };
-    delete peers[input.peerKey];
-    delete pending[input.peerKey];
-    return { imPeers: peers, imPendingPeers: pending };
-  });
+  deps.forgetPendingPeer?.(input.peerKey);
   invalidateImToolBindingCache();
   deps.log?.note("info", `unbound ${input.alias} by /unbind`);
   return IM_COMMAND_UNBOUND_OK;
@@ -64605,6 +64600,38 @@ function hardSplit(text, limit) {
   return pieces;
 }
 
+// packages/plugin/src/im/pending.ts
+function createPendingPeerStore(limit) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) {
+    throw new Error(`pending peer limit must be a positive integer, received ${String(limit)}`);
+  }
+  const peers = /* @__PURE__ */ new Map();
+  return {
+    remember: (peerKey, message, now) => {
+      const senderName = message.scope === "group" ? displaySenderNameOf(message) : void 0;
+      peers.set(peerKey, {
+        lastAt: now,
+        ...senderName === void 0 ? {} : { senderName }
+      });
+      if (peers.size <= limit) return;
+      const recent = [...peers.entries()].sort((left, right) => right[1].lastAt - left[1].lastAt).slice(0, limit);
+      peers.clear();
+      for (const [key, entry] of recent) peers.set(key, entry);
+    },
+    list: () => Object.fromEntries(peers),
+    has: (peerKey) => peers.has(peerKey),
+    forget: (peerKey) => {
+      peers.delete(peerKey);
+    },
+    forgetAccount: (channel, accountId) => {
+      for (const key of [...peers.keys()]) {
+        const parts = imPeerKeyParts(key);
+        if (parts?.channel === channel && parts.accountId === accountId) peers.delete(key);
+      }
+    }
+  };
+}
+
 // packages/plugin/src/im/router.ts
 var IM_UNBOUND_NOTICE = "\uFF08\u6D88\u606F\u5DF2\u6536\u5230\uFF0C\u4F46\u8FD9\u4E2A\u5BF9\u7AEF\u8FD8\u6CA1\u6709\u7ED1\u5B9A DSH \u4F1A\u8BDD\uFF1B\u8BF7\u5728 dsh-soulmojito \u7684 IM \u9762\u677F\u628A\u5B83\u7ED1\u5230\u4E00\u4E2A\u4F1A\u8BDD\uFF09";
 var IM_SESSION_NOT_LIVE = "\uFF08\u6D88\u606F\u5DF2\u6536\u5230\uFF0C\u4F46\u7ED1\u5B9A\u7684 DSH \u4F1A\u8BDD\u5F53\u524D\u4E0D\u53EF\u6295\u9012\uFF08\u672A\u6253\u5F00\u6216\u4E0D\u662F AgentLoop \u4F1A\u8BDD\uFF09\uFF1B\u8BF7\u6253\u5F00\u5B83\u6216\u6539\u7ED1\u540E\u518D\u53D1\u4E00\u6B21\uFF09";
@@ -64630,6 +64657,7 @@ function createImRouter(deps) {
     ttlMs: IM_MESSAGE_REF_TTL_MS,
     maxEntries: IM_MESSAGE_REF_MAX_ENTRIES
   });
+  const pendingPeers = createPendingPeerStore(MAX_PENDING_PEERS);
   const ownerLedger = createImOwnerLedger({
     db: deps.db,
     now: deps.now,
@@ -64652,7 +64680,7 @@ function createImRouter(deps) {
   }
   async function inbound(inboundMessage, options) {
     const peerKey = imPeerKey(inboundMessage.channel, inboundMessage.accountId, inboundMessage.scope, inboundMessage.peerId);
-    if (await handleImCommandIfAny(deps, inboundMessage, peerKey, sendNotice)) return;
+    if (await handleImCommandIfAny(deps, pendingPeers, inboundMessage, peerKey, sendNotice)) return;
     const entry = {
       inbound: inboundMessage,
       ...options?.loadMedia === void 0 ? {} : { loadMedia: options.loadMedia },
@@ -64730,11 +64758,11 @@ function createImRouter(deps) {
     let passes = 0;
     for (; ; ) {
       if (passes >= IM_FLUSH_PENDING_MAX_PASSES || deps.now() - startedAt >= IM_FLUSH_PENDING_MAX_MS) {
-        const pendingPeers = /* @__PURE__ */ new Set([...buffers.keys(), ...flushTimers.keys(), ...flushing.keys()]);
-        if (pendingPeers.size === 0) return;
+        const pendingKeys = /* @__PURE__ */ new Set([...buffers.keys(), ...flushTimers.keys(), ...flushing.keys()]);
+        if (pendingKeys.size === 0) return;
         deps.log?.note(
           "warn",
-          `flushPending stopped after ${passes} pass(es): ${pendingPeers.size} peer batch(es) are still pending; the per-peer window timers keep flushing them`
+          `flushPending stopped after ${passes} pass(es): ${pendingKeys.size} peer batch(es) are still pending; the per-peer window timers keep flushing them`
         );
         return;
       }
@@ -64776,6 +64804,9 @@ function createImRouter(deps) {
       return void 0;
     }
     if (!imAccessAllows(settings, inboundMessage.scope, inboundMessage.peerId)) {
+      if (inboundMessage.scope === "group" && settings.groupMode === "allowlist") {
+        await rememberPendingPeer(peerKey, inboundMessage, alias, entry.at);
+      }
       deps.log?.note(
         "warn",
         `dropped a ${inboundMessage.channel}/${inboundMessage.scope} message from ${alias}: the access policy does not allow this peer (mode is allowlist and the peer is not listed, or the scope is disabled)`
@@ -64894,22 +64925,13 @@ function createImRouter(deps) {
     return binding === void 0 ? void 0 : { sessionId: binding.sessionId };
   }
   async function rememberPendingPeer(peerKey, message, alias, now) {
-    const senderName = message.scope === "group" ? displaySenderNameOf(message) : void 0;
-    const next = await deps.db.updateState((current) => {
-      if (current.imPeers?.[peerKey] !== void 0) return {};
-      const pending = { ...current.imPendingPeers ?? {} };
-      pending[peerKey] = {
-        lastAt: now,
-        ...senderName === void 0 ? {} : { senderName }
-      };
-      const recent = Object.entries(pending).sort((left, right) => right[1].lastAt - left[1].lastAt).slice(0, MAX_PENDING_PEERS);
-      return { imPendingPeers: Object.fromEntries(recent) };
-    });
-    if (next.imPeers?.[peerKey] !== void 0) {
+    const state = await deps.db.getState();
+    if (state.imPeers?.[peerKey] !== void 0) {
       deps.log?.note("debug", `binding for ${alias} appeared before the pending write; pending not recorded`);
       return;
     }
-    deps.log?.note("info", `no binding for ${alias}; recorded it in the IM panel pending peers`);
+    pendingPeers.remember(peerKey, message, now);
+    deps.log?.note("info", `no binding for ${alias}; recorded it in the in-memory IM panel pending peers`);
   }
   async function sendText(peerKey, text, options) {
     const body = text.trim();
@@ -65050,7 +65072,14 @@ function createImRouter(deps) {
     flushPending,
     sendText,
     sendMedia,
-    resolveMessageRef: (ref) => messageRefs.resolve(ref)
+    resolveMessageRef: (ref) => messageRefs.resolve(ref),
+    pendingPeers: () => pendingPeers.list(),
+    forgetPendingPeer: (peerKey) => {
+      pendingPeers.forget(peerKey);
+    },
+    forgetPendingPeersForAccount: (channel, accountId) => {
+      pendingPeers.forgetAccount(channel, accountId);
+    }
   };
 }
 function messageOf18(error) {
@@ -65609,21 +65638,17 @@ function createImRuntime(ctx, options) {
       });
       await db.updateState((current) => {
         const peers = { ...current.imPeers ?? {} };
-        const pending = { ...current.imPendingPeers ?? {} };
         const accountOwners = { ...current.imAccountOwners ?? {} };
         for (const key2 of Object.keys(peers)) {
           const parts = imPeerKeyParts(key2);
           if (parts?.channel === channelId && parts.accountId === accountId) delete peers[key2];
         }
-        for (const key2 of Object.keys(pending)) {
-          const parts = imPeerKeyParts(key2);
-          if (parts?.channel === channelId && parts.accountId === accountId) delete pending[key2];
-        }
         delete accountOwners[imAccountKey(channelId, accountId)];
-        return { imPeers: peers, imPendingPeers: pending, imAccountOwners: accountOwners };
+        return { imPeers: peers, imAccountOwners: accountOwners };
       }).catch((error) => {
         logger?.warn?.(`dsh-soulmojito im: deleting the bindings of ${channelId}/${accountId} failed: ${messageOf19(error)}`);
       });
+      router.forgetPendingPeersForAccount(channelId, accountId);
       invalidateImToolBindingCache();
       if (channelId === "weixin") {
         await openWeixinContextTokens(tavernDataRoot("im"), accountId).clear().catch((error) => {
@@ -65674,6 +65699,12 @@ function createImRuntime(ctx, options) {
   return {
     router,
     capabilities,
+    // 未绑定待办是进程内状态（决策 2026-11-25-im-group-discovery）：面板只读
+    // 这份快照，绑定成功由 POST im/peers 清掉；重启即空，不写 state.json。
+    pendingPeers: () => router.pendingPeers(),
+    forgetPendingPeer: (peerKey) => {
+      router.forgetPendingPeer(peerKey);
+    },
     logs: (query) => imLog.read(query),
     upsertAccount,
     removeAccount,

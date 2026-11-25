@@ -164,10 +164,6 @@ async function bindAt(key: string, scope: 'private' | 'group', sessionId = 'sess
   })
 }
 
-async function pendingPeer(): Promise<void> {
-  await db.patchState({ imPendingPeers: { [GROUP_KEY]: { lastAt: 500 } } })
-}
-
 function stateOf(): Promise<TavernState> {
   return db.getState()
 }
@@ -276,13 +272,16 @@ describe('im slash commands from the account-global owner', () => {
   it('removes both the binding and the pending row on /unbind, then reports nothing bound', async () => {
     await openAccess()
     await setGlobalOwner()
-    await bindGroup()
-    await pendingPeer()
     const h = harness()
+    // 先让未绑定消息进内存待办，再补一条绑定（模拟另一条绑定写入路径）：
+    // `/unbind` 必须把绑定与待办两边都清掉。
+    await h.send(command({ text: '待办消息', dedupeKey: `qq:acct:pending-${nextDedupe}` }))
+    h.sent.length = 0
+    await bindGroup()
     await h.send(command({ text: '/unbind' }))
     expect(h.sent[0]?.texts[0]).toBe(IM_COMMAND_UNBOUND_OK)
     expect((await stateOf()).imPeers?.[GROUP_KEY]).toBeUndefined()
-    expect((await stateOf()).imPendingPeers?.[GROUP_KEY]).toBeUndefined()
+    expect(h.router.pendingPeers()[GROUP_KEY]).toBeUndefined()
     await h.send(command({ text: '/unbind' }))
     expect(h.sent[1]?.texts[0]).toBe(IM_COMMAND_UNBOUND_NONE)
   })
@@ -343,23 +342,24 @@ describe('im /bind group allowlist bootstrap', () => {
 
   it('keeps the unbound pending row when a bare /bind only allowlists the group', async () => {
     await setGlobalOwner()
-    await pendingPeer()
     const h = harness()
+    // 默认 allowlist 空名单：群消息被拒但仍进内存待办，面板据此可一键绑定。
+    await h.send(command({ text: '待办消息', dedupeKey: `qq:acct:pending-${nextDedupe}` }))
     await h.send(command({ text: '/bind' }))
     const state = await stateOf()
     expect(state.imSettings?.groupAllow).toEqual(['group-1'])
-    expect(state.imPendingPeers?.[GROUP_KEY]).toEqual({ lastAt: 500 })
+    expect(h.router.pendingPeers()[GROUP_KEY]).toBeDefined()
   })
 
   it('binds, clears the pending row and whitelists in one /bind <sessionId>', async () => {
     await setGlobalOwner()
-    await pendingPeer()
     const h = harness()
+    await h.send(command({ text: '待办消息', dedupeKey: `qq:acct:pending-${nextDedupe}` }))
     await h.send(command({ text: '/bind session-a' }))
     const state = await stateOf()
     expect(state.imPeers?.[GROUP_KEY]?.sessionId).toBe('session-a')
     expect(state.imPeers?.[GROUP_KEY]?.boundBy).toBe('command')
-    expect(state.imPendingPeers?.[GROUP_KEY]).toBeUndefined()
+    expect(h.router.pendingPeers()[GROUP_KEY]).toBeUndefined()
     expect(state.imSettings?.groupAllow).toEqual(['group-1'])
     expect(h.sent[0]?.texts[0]).toContain(IM_COMMAND_GROUP_ALLOWED)
     expect(h.inserts).toHaveLength(0)

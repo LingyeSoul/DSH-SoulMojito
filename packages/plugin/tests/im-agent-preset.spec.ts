@@ -110,7 +110,11 @@ describe('AgentTavernIM prompt', () => {
     expect(text).toContain('所有回复必须通过 `im_send`')
     expect(text).toContain('普通的 assistant 正文不会送达对端')
     expect(text).toContain('短句、多条')
-    expect(text).toContain('2–5 条')
+    // 单轮 4 句上限是平台额度：QQ 被动回复只给 4 条，超出的会被拒或降级。
+    expect(text).toContain('单轮最多 4 句话')
+    expect(text).toContain('最多 4 条 `im_send`')
+    expect(text).toContain('不超过 4 句 / 4 条')
+    expect(text).not.toContain('2–5 条')
     expect(text).toContain('群聊')
     expect(text).toContain('mediaKind')
     expect(text).toContain('peer')

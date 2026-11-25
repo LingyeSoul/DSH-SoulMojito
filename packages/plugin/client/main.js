@@ -3915,9 +3915,11 @@ window.__ModuleLoader__.load({
       'im.peers.unbind': 'Unbind',
       'im.peers.unbindConfirm': 'Unbind {peer}? The session is kept.',
       'im.pending.title': 'Unbound senders',
-      'im.pending.hint': 'These senders messaged the bot but are not bound. Bind one to the session you are viewing.',
+      'im.pending.hint': 'These senders (including QQ groups) messaged the bot but are not bound. Bind one to the session you are viewing; a group the access policy does not allow is added to the group allowlist by the same action.',
       'im.pending.bind': 'Bind to current session',
       'im.pending.lastAt': 'Last message {at}',
+      'im.pending.blocked': 'The access policy does not allow this group yet; binding it to the current session also adds it to the group allowlist.',
+      'im.pending.allowlisted': 'Added to the group allowlist.',
       // Conversation owner (decision 2026-10-31-im-owner-designation): panel shows hashes + names only.
       'im.owner.label': 'Owner: {name}',
       'im.owner.none': 'not set',
@@ -5368,9 +5370,11 @@ window.__ModuleLoader__.load({
       'im.peers.unbind': '解绑',
       'im.peers.unbindConfirm': '解绑 {peer}？会话保留。',
       'im.pending.title': '未绑定对端',
-      'im.pending.hint': '这些对端给机器人发过消息但还没绑定。选中一个，把它绑到你正在看的会话。',
+      'im.pending.hint': '这些对端（含 QQ 群聊）给机器人发过消息但还没绑定。选中一个，把它绑到你正在看的会话；未放行的群会在绑定时自动加入群聊白名单。',
       'im.pending.bind': '绑定到当前会话',
       'im.pending.lastAt': '最近消息 {at}',
+      'im.pending.blocked': '当前访问控制不放行这个群；绑定到当前会话会同时加入群聊白名单。',
+      'im.pending.allowlisted': '已加入群聊白名单。',
       // 会话主人（决策 2026-10-31-im-owner-designation）：面板只显示哈希+昵称。
       'im.owner.label': '主人：{name}',
       'im.owner.none': '未指定',
@@ -19672,13 +19676,18 @@ window.__ModuleLoader__.load({
         })
           .then((result) => {
             const preset = result?.presetSwitch
+            // 面板选中的未放行群在绑定时顺带写入白名单；回执必须让用户看见，
+            // 否则「绑定成功但消息仍被拒」会变成下一次困惑。
+            const allowNote = result?.allowlisted === true ? t('im.pending.allowlisted') : ''
             if (preset?.applied === true) {
-              setNotice(t('im.peers.presetApplied'))
+              setNotice(allowNote === '' ? t('im.peers.presetApplied') : `${t('im.peers.presetApplied')} ${allowNote}`)
             } else if (preset !== undefined) {
               const reason = String(preset.reason ?? '')
               // 会话未打开/正在跑：绑定已成功，等宿主补切；其它原因如实报错。
-              if (/running|not open/i.test(reason)) setNotice(t('im.peers.presetPending'))
+              if (/running|not open/i.test(reason)) setNotice(allowNote === '' ? t('im.peers.presetPending') : `${t('im.peers.presetPending')} ${allowNote}`)
               else setError(t('im.peers.presetFailed', { reason }))
+            } else if (allowNote !== '') {
+              setNotice(allowNote)
             }
             return reloadView()
           })
@@ -20480,6 +20489,9 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dt-im-pending-copy' },
                 h('code', { className: 'dt-im-peer-key' }, peer.alias),
                 h('span', null, `${t(`im.channel.${peer.channel}`)} · ${t(peer.scope === 'group' ? 'im.scope.group' : 'im.scope.private')}${peer.senderName === undefined ? '' : ` · ${peer.senderName}`}`),
+                peer.accessAllowed === false && peer.scope === 'group'
+                  ? h('span', { className: 'dt-hint dt-im-pending-blocked' }, t('im.pending.blocked'))
+                  : null,
                 h('span', { className: 'dt-hint' }, t('im.pending.lastAt', { at: new Date(peer.lastAt).toLocaleString() }))),
               h(Button, {
                 size: 'sm',

@@ -94,18 +94,6 @@ export interface ImPeerBinding {
 }
 
 /**
- * 未绑定对端的待办：对端发来消息但还没有绑定会话时记一条，面板据此显示
- * 「未绑定对端」并让用户一键绑到当前会话。只留最近 N 条（由写入方裁剪），
- * 消息正文不进 state。
- */
-export interface ImPendingPeer {
-  /** 最近一次入站时间（epoch ms）。 */
-  lastAt: number
-  /** 平台给出的显示名；私聊没有昵称时缺省（绝不拿 openid 充数）。 */
-  senderName?: string
-}
-
-/**
  * IM 会话主人（决策 2026-10-31-im-owner-designation）：每个 peer 至多一位。
  * 主人/发言人的**值**只存哈希：`id` 是 `snd-` + sha256(channel:accountId:senderId)
  * 前 10 位十六进制；原始 openid/user_id 不进入这张表的值、面板投影、relay 文本
@@ -232,28 +220,6 @@ export function normalizeImPeers(value: unknown): Record<string, ImPeerBinding> 
       : record['boundBy'] === 'command' ? 'command' : 'auto'
     const createdAt = typeof record['createdAt'] === 'string' ? record['createdAt'] : new Date(0).toISOString()
     result[key] = { sessionId, scope, boundBy, createdAt }
-  }
-  return result
-}
-
-/**
- * 未绑定待办容错读取：时间戳非有限数/为负/超过 `Date` 上界（`IM_MAX_TIMESTAMP_MS`）
- * 的记录丢弃——与 `imSenders`/`imOwners` 共用同一时间范围，避免 `toISOString()`
- * 在投影层抛 RangeError。
- */
-export function normalizeImPendingPeers(value: unknown): Record<string, ImPendingPeer> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
-  const result: Record<string, ImPendingPeer> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
-    const record = entry as Record<string, unknown>
-    const lastAt = record['lastAt']
-    if (typeof lastAt !== 'number' || !Number.isFinite(lastAt) || lastAt < 0 || lastAt > IM_MAX_TIMESTAMP_MS) continue
-    const senderName = record['senderName']
-    result[key] = {
-      lastAt,
-      ...(typeof senderName === 'string' && senderName.trim() !== '' ? { senderName: senderName.trim() } : {}),
-    }
   }
   return result
 }

@@ -7,7 +7,7 @@ import { IM_COALESCE_MAX_MESSAGES } from '../src/im/coalesce.js'
 import { IM_MESSAGE_REF_TTL_MS, createImMessageRefStore, imMessageRef } from '../src/im/refs.js'
 import { imSenderHash } from '../src/im/owner.js'
 import type { ImLogSink } from '../src/im/log.js'
-import { createImRouter, IM_DELIVERY_FAILED, IM_FLUSH_PENDING_MAX_PASSES, IM_SESSION_NOT_LIVE, IM_UNBOUND_NOTICE, ImSendError, imUserTextOf, relayTextOf } from '../src/im/router.js'
+import { createImRouter, IM_DELIVERY_FAILED, IM_FLUSH_PENDING_MAX_PASSES, IM_SESSION_NOT_LIVE, IM_UNBOUND_NOTICE, ImSendError, imUserTextOf, MAX_PENDING_PEERS, relayTextOf } from '../src/im/router.js'
 import { ImSessionNotLiveError } from '../src/im/session-host.js'
 import { DEFAULT_IM_SETTINGS, IM_SENDERS_MAX_PER_PEER, IM_SENDER_REFRESH_WINDOW_MS, imPeerAlias, imPeerKey } from '../src/im/types.js'
 import type { ImInbound, ImMediaRef } from '../src/im/types.js'
@@ -247,9 +247,9 @@ describe('im router inbound', () => {
     expect(h.inserts).toHaveLength(0)
     expect(h.sent).toHaveLength(1)
     expect(h.sent[0]?.texts[0]).toBe(IM_UNBOUND_NOTICE)
-    const pending = (await db.getState()).imPendingPeers?.[PEER_KEY]
+    const pending = h.router.pendingPeers()[PEER_KEY]
     expect(pending?.lastAt).toBe(1_000)
-    // 私聊 senderName 是 openid 前缀时不能当显示名存进 state。
+    // 私聊 senderName 是 openid 前缀时不能当显示名存进待办。
     expect(pending?.senderName).toBeUndefined()
   })
 
@@ -266,7 +266,72 @@ describe('im router inbound', () => {
       dedupeKey: 'qq:acct:g1',
     }))
     expect(h.sent).toHaveLength(1)
-    expect((await db.getState()).imPendingPeers?.[key]?.senderName).toBe('小明')
+    expect(h.router.pendingPeers()[key]?.senderName).toBe('小明')
+  })
+
+  it('records an unapproved group for panel binding without replying', async () => {
+    // 默认 groupMode=allowlist 且名单为空：群消息被访问控制拦下，但面板仍要
+    // 看到这个群并可一键绑定（决策 2026-11-25-im-group-discovery）。
+    const h = harness()
+    let loads = 0
+    const groupKey = imPeerKey('qq', 'acct', 'group', 'group-new')
+    await h.deliver(inbound({
+      scope: 'group',
+      peerId: 'group-new',
+      senderId: 'member-9',
+      senderName: '小明',
+      text: '大家好',
+      dedupeKey: 'qq:acct:denied-group',
+      media: [{ kind: 'image' }],
+    }), { loadMedia: async () => { loads += 1; return [] } })
+    // 名单外没有回执、不物化媒体、不插会话；只有面板待办。
+    expect(loads).toBe(0)
+    expect(h.sent).toHaveLength(0)
+    expect(h.inserts).toHaveLength(0)
+    const pending = h.router.pendingPeers()[groupKey]
+    expect(pending?.lastAt).toBe(1_000)
+    expect(pending?.senderName).toBe('小明')
+
+    // 私聊被拒仍不落待办：本次只解决群聊找 id 的问题，不把陌生人 openid 写进内存。
+    await h.deliver(inbound({ dedupeKey: 'qq:acct:denied-private' }))
+    expect(h.router.pendingPeers()[PEER_KEY]).toBeUndefined()
+
+    // disabled 是明确关闭，不能被待办机制绕过。
+    await db.patchState({ imSettings: { ...DEFAULT_IM_SETTINGS, groupMode: 'disabled' } })
+    await h.deliver(inbound({
+      scope: 'group',
+      peerId: 'group-off',
+      senderId: 'member-9',
+      senderName: '小明',
+      dedupeKey: 'qq:acct:off-group',
+    }))
+    expect(h.router.pendingPeers()[imPeerKey('qq', 'acct', 'group', 'group-off')]).toBeUndefined()
+  })
+
+  it('drops the pending peers of one removed account only', async () => {
+    await allowAll()
+    const h = harness()
+    await h.deliver(inbound({ peerId: 'peer-a', dedupeKey: 'qq:acct:p1' }))
+    await h.deliver(inbound({ accountId: 'other', peerId: 'peer-b', dedupeKey: 'qq:other:p2' }))
+    expect(Object.keys(h.router.pendingPeers()).sort()).toEqual([
+      imPeerKey('qq', 'acct', 'private', 'peer-a'),
+      imPeerKey('qq', 'other', 'private', 'peer-b'),
+    ].sort())
+    h.router.forgetPendingPeersForAccount('qq', 'acct')
+    expect(Object.keys(h.router.pendingPeers())).toEqual([imPeerKey('qq', 'other', 'private', 'peer-b')])
+  })
+
+  it('caps the in-memory pending list at the newest 50 peers', async () => {
+    await allowAll()
+    const h = harness()
+    for (let index = 0; index <= MAX_PENDING_PEERS; index += 1) {
+      h.tick(1)
+      await h.deliver(inbound({ peerId: `peer-${index}`, dedupeKey: `qq:acct:p-${index}` }))
+    }
+    const keys = Object.keys(h.router.pendingPeers())
+    expect(keys).toHaveLength(MAX_PENDING_PEERS)
+    expect(keys).not.toContain(imPeerKey('qq', 'acct', 'private', 'peer-0'))
+    expect(keys).toContain(imPeerKey('qq', 'acct', 'private', `peer-${MAX_PENDING_PEERS}`))
   })
 
   it('does not materialize media before the access policy passes', async () => {
@@ -460,7 +525,7 @@ describe('im router inbound coalescing', () => {
     // peer-b：白名单拒绝，没有插入也没有提示（提示只给未绑定）。
     expect(h.sent.some((record) => record.peerId === 'peer-b')).toBe(false)
     // peer-c：记一条待办，两条消息只回一次提示（同一 peer 的抑制窗口）。
-    const pending = (await db.getState()).imPendingPeers?.[imPeerKey('qq', 'acct', 'private', 'peer-c')]
+    const pending = h.router.pendingPeers()[imPeerKey('qq', 'acct', 'private', 'peer-c')]
     expect(pending).toBeDefined()
     const notices = h.sent.filter((record) => record.peerId === 'peer-c')
     expect(notices).toHaveLength(1)
@@ -807,17 +872,17 @@ describe('im router owner designation', () => {
     // 原始 id 绝不进发言人表。
     expect(JSON.stringify(list)).not.toContain('member-')
 
-    // 被拒绝的对端：不碰发言人表，也不记待办。
+    // 被拒绝的对端：不碰发言人表；已绑定的群被拒也不记待办（待办只列未绑定对端）。
     await db.patchState({ imSettings: { ...DEFAULT_IM_SETTINGS, groupMode: 'allowlist', groupAllow: [] } })
     await h.deliver(groupInbound({ senderId: 'denied-member', dedupeKey: 'qq:acct:g3' }))
     expect((await db.getState()).imSenders?.[GROUP_KEY]).toHaveLength(2)
-    expect((await db.getState()).imPendingPeers?.[GROUP_KEY]).toBeUndefined()
+    expect(h.router.pendingPeers()[GROUP_KEY]).toBeUndefined()
 
-    // 未绑定对端：只记待办，不碰发言人表。
+    // 未绑定对端：只记待办（内存），不碰发言人表。
     await db.patchState({ imSettings: { ...DEFAULT_IM_SETTINGS, groupMode: 'open' } })
     const unboundKey = imPeerKey('qq', 'acct', 'group', 'group-2')
     await h.deliver(groupInbound({ peerId: 'group-2', dedupeKey: 'qq:acct:g4' }))
-    expect((await db.getState()).imPendingPeers?.[unboundKey]).toBeDefined()
+    expect(h.router.pendingPeers()[unboundKey]).toBeDefined()
     expect((await db.getState()).imSenders?.[unboundKey]).toBeUndefined()
   })
 

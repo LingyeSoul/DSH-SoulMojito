@@ -51,7 +51,6 @@ const PRE_SPLIT_DEFAULT_STATE_KEYS = [
   'imAccountOwners',
   'imOwners',
   'imPeers',
-  'imPendingPeers',
   'imSenders',
   'imSettings',
   'modelSelections',

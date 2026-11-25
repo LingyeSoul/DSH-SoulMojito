@@ -637,25 +637,22 @@ export function createImRuntime(ctx: PluginContext, options: CreateImRuntimeOpti
       await mediaStore.remove(channelId, accountId).catch((error: unknown) => {
         logger?.warn?.(`dsh-soulmojito im: deleting the media of ${channelId}/${accountId} failed: ${messageOf(error)}`)
       })
-      // 账号没了，绑定与待办就是死记录：面板不能继续显示它、im_send 也不该再选中它。
+      // 账号没了，绑定就是死记录：面板不能继续显示它、im_send 也不该再选中它。
       await db.updateState((current) => {
         const peers = { ...(current.imPeers ?? {}) }
-        const pending = { ...(current.imPendingPeers ?? {}) }
         // 账号没了，它的全局主人也是死记录：面板不能再列一个不存在的账号。
         const accountOwners = { ...(current.imAccountOwners ?? {}) }
         for (const key of Object.keys(peers)) {
           const parts = imPeerKeyParts(key)
           if (parts?.channel === channelId && parts.accountId === accountId) delete peers[key]
         }
-        for (const key of Object.keys(pending)) {
-          const parts = imPeerKeyParts(key)
-          if (parts?.channel === channelId && parts.accountId === accountId) delete pending[key]
-        }
         delete accountOwners[imAccountKey(channelId, accountId)]
-        return { imPeers: peers, imPendingPeers: pending, imAccountOwners: accountOwners }
+        return { imPeers: peers, imAccountOwners: accountOwners }
       }).catch((error: unknown) => {
         logger?.warn?.(`dsh-soulmojito im: deleting the bindings of ${channelId}/${accountId} failed: ${messageOf(error)}`)
       })
+      // 未绑定待办只在内存里：账号删除后立即清掉，面板不能继续列这个账号的陌生人。
+      router.forgetPendingPeersForAccount(channelId, accountId)
       invalidateImToolBindingCache()
       if (channelId === 'weixin') {
         await openWeixinContextTokens(tavernDataRoot('im'), accountId).clear().catch((error: unknown) => {
@@ -713,6 +710,10 @@ export function createImRuntime(ctx: PluginContext, options: CreateImRuntimeOpti
   return {
     router,
     capabilities,
+    // 未绑定待办是进程内状态（决策 2026-11-25-im-group-discovery）：面板只读
+    // 这份快照，绑定成功由 POST im/peers 清掉；重启即空，不写 state.json。
+    pendingPeers: () => router.pendingPeers(),
+    forgetPendingPeer: (peerKey) => { router.forgetPendingPeer(peerKey) },
     logs: (query) => imLog.read(query),
     upsertAccount,
     removeAccount,

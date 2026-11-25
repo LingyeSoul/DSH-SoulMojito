@@ -31,7 +31,7 @@ import * as path from 'node:path'
 // 原子写统一实现（fs-atomic.ts）：唯一 tmp 名 + Windows 瞬态 rename 重试
 // （2290eb0 的重试逻辑原样迁入，全包自建 writeAtomic 的收敛点）。
 import { writeAtomicBytes } from './fs-atomic.js'
-import { DEFAULT_IM_SETTINGS, normalizeImAccountOwners, normalizeImOwners, normalizeImPeers, normalizeImPendingPeers, normalizeImSenders, normalizeImSettings, type ImOwnerEntry, type ImPeerBinding, type ImPendingPeer, type ImSenderEntry, type ImSettings } from './im-state.js'
+import { DEFAULT_IM_SETTINGS, normalizeImAccountOwners, normalizeImOwners, normalizeImPeers, normalizeImSenders, normalizeImSettings, type ImOwnerEntry, type ImPeerBinding, type ImSenderEntry, type ImSettings } from './im-state.js'
 import { MutationTail } from './mutation-tail.js'
 import {
   decodeCharacterCard,
@@ -319,8 +319,6 @@ export interface TavernState {
   imSettings?: ImSettings
   /** IM peer → 宿主原生会话绑定（提案 0024 §3.3）；键 = `channel:account:scope:peerId`。 */
   imPeers?: Record<string, ImPeerBinding>
-  /** 发过消息但尚未绑定的对端；面板据此显示「未绑定对端」待办。 */
-  imPendingPeers?: Record<string, ImPendingPeer>
   /**
    * 已投递对端的最近发言人（决策 2026-10-31-im-owner-designation）：
    * peerKey → `snd-<hash>` + 昵称 + 最近投递时间，倒序、每 peer 有界。
@@ -645,7 +643,6 @@ const DEFAULT_STATE: TavernState = {
   mods: { enabled: {} },
   imSettings: structuredClone(DEFAULT_IM_SETTINGS),
   imPeers: {},
-  imPendingPeers: {},
   imSenders: {},
   imOwners: {},
   imAccountOwners: {},
@@ -2274,7 +2271,6 @@ export class TavernStore {
       memoryEmbedding: normalizeMemoryEmbedding(parsed.memoryEmbedding),
       imSettings: normalizeImSettings(parsed.imSettings),
       imPeers: normalizeImPeers(parsed.imPeers),
-      imPendingPeers: normalizeImPendingPeers(parsed.imPendingPeers),
       imSenders: normalizeImSenders(parsed.imSenders),
       imOwners: normalizeImOwners(parsed.imOwners),
       imAccountOwners: normalizeImAccountOwners(parsed.imAccountOwners),

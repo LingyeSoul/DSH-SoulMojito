@@ -1405,9 +1405,11 @@
       'im.peers.unbind': 'Unbind',
       'im.peers.unbindConfirm': 'Unbind {peer}? The session is kept.',
       'im.pending.title': 'Unbound senders',
-      'im.pending.hint': 'These senders messaged the bot but are not bound. Bind one to the session you are viewing.',
+      'im.pending.hint': 'These senders (including QQ groups) messaged the bot but are not bound. Bind one to the session you are viewing; a group the access policy does not allow is added to the group allowlist by the same action.',
       'im.pending.bind': 'Bind to current session',
       'im.pending.lastAt': 'Last message {at}',
+      'im.pending.blocked': 'The access policy does not allow this group yet; binding it to the current session also adds it to the group allowlist.',
+      'im.pending.allowlisted': 'Added to the group allowlist.',
       // Conversation owner (decision 2026-10-31-im-owner-designation): panel shows hashes + names only.
       'im.owner.label': 'Owner: {name}',
       'im.owner.none': 'not set',

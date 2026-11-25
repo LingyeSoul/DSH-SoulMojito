@@ -13,9 +13,9 @@
  * 头部带 `msg=`/`time=`，合流正文逐行带自己的 `[msg-…]`。模型可用 `im_send` 的
  * `replyTo` 指回某一条，路由据此锚定触发消息（QQ 被动回复）与对端。
  *
- * 绑定缺失时：把 peer 记进 `imPendingPeers`（面板「未绑定对端」待办）并回一条
- * 提示，**不代建会话**。回复也不由插件自动发——入站消息以插件来源插入会话后，
- * 由模型调用 `im_send` 自己回复。
+ * 绑定缺失时：把 peer 记进**进程内**待办（面板「未绑定对端」）并回一条提示，
+ * **不代建会话**，也不写 `state.json`——未绑定的陌生人不是持久事实。回复也不由
+ * 插件自动发——入站消息以插件来源插入会话后，由模型调用 `im_send` 自己回复。
  *
  * 所有宿主能力都从 deps 进来，路由本身不认识 ctx、不认识协议。
  */
@@ -27,14 +27,15 @@ import type { TavernStore } from '../../../tavern-store/src/index.js'
 import type { HostLogger } from '../host-contract.js'
 import { IM_COALESCE_MAX_CHARS, IM_COALESCE_MAX_MESSAGES, IM_COALESCE_WINDOW_MS, mergedRelayTextOf, orderInboundEntries, type ImCoalesceEntry } from './coalesce.js'
 import { IM_MESSAGE_REF_MAX_ENTRIES, IM_MESSAGE_REF_TTL_MS, createImMessageRefStore, imMessageRef, type ImMessageRefEntry } from './refs.js'
-import { IM_OWNER_LINE_PREFIX, displaySenderNameOf, imUserTextOf, relayTextOf } from './relay.js'
+import { IM_OWNER_LINE_PREFIX, imUserTextOf, relayTextOf } from './relay.js'
 import { createImOwnerLedger } from './owner-ledger.js'
 import { handleImCommandIfAny } from './commands.js'
 import type { ImPresetSwitchResult } from './handle.js'
 import { projectImText } from './project.js'
+import { createPendingPeerStore } from './pending.js'
 import { imAccessAllows, imChunkLimit } from './settings.js'
 import type { ImLogSink } from './log.js'
-import type { ImChannelId, ImInbound, ImMediaRef, ImOutboundMedia, ImQueuedSendReceipt, ImScope, ImSendOutcome, ImSendStatusView, ImSettings, ImTarget, OutboundPart } from './types.js'
+import type { ImChannelId, ImInbound, ImMediaRef, ImOutboundMedia, ImPendingPeer, ImQueuedSendReceipt, ImScope, ImSendOutcome, ImSendStatusView, ImSettings, ImTarget, OutboundPart } from './types.js'
 import { DEFAULT_IM_SETTINGS, imPeerAlias, imPeerKey, imPeerKeyParts } from './types.js'
 
 /** 未绑定提示：对端只知道「没绑上」，具体绑定发生在 DSH 面板。 */
@@ -70,8 +71,8 @@ const UNBOUND_NOTICE_TTL_MS = 10 * 60_000
 /** 被动回复锚点的有效期：平台消息的被动回复窗口远短于此，过期就不带。 */
 const REPLY_ANCHOR_TTL_MS = 5 * 60_000
 
-/** 面板待办上限：只留最近 50 个未绑定对端，防止陌生人群刷爆 state。 */
-const MAX_PENDING_PEERS = 50
+/** 面板待办上限：只留最近 50 个未绑定对端，防止陌生人群把内存表撑爆。 */
+export const MAX_PENDING_PEERS = 50
 
 /**
  * `flushPending()` 的保护上限：冲刷期间持续入站会让「冲到没有待处理项」永不
@@ -163,6 +164,15 @@ export interface ImRouter {
    * 只认本进程已投递且未过期的条目；未知/过期返回 undefined，绝不猜。
    */
   resolveMessageRef(ref: string): ImMessageRefEntry | undefined
+  /**
+   * 未绑定对端的进程内待办快照（面板投影用）。只存在于运行时内存：重启即空，
+   * 不写 `state.json`；绑定成功后由调用方移除。
+   */
+  pendingPeers(): Record<string, ImPendingPeer>
+  /** 绑定成功后移除该 peer 的待办；不存在是空操作。 */
+  forgetPendingPeer(peerKey: string): void
+  /** 账号解绑时清掉该账号的全部待办。 */
+  forgetPendingPeersForAccount(channel: ImChannelId, accountId: string): void
 }
 
 export function createImRouter(deps: ImRouterDeps): ImRouter {
@@ -182,6 +192,11 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
     ttlMs: IM_MESSAGE_REF_TTL_MS,
     maxEntries: IM_MESSAGE_REF_MAX_ENTRIES,
   })
+  /**
+   * 未绑定对端的待办：**只活在进程内**，重启即失（决策 2026-11-25-im-group-discovery）。
+   * 未绑定的陌生人不是持久事实；面板只投影这张表，绑定成功才落 `imPeers`。
+   */
+  const pendingPeers = createPendingPeerStore(MAX_PENDING_PEERS)
   /** 主人比对与最近发言人账本（决策 2026-10-31-im-owner-designation）。 */
   const ownerLedger = createImOwnerLedger({
     db: deps.db,
@@ -224,7 +239,7 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
   ): Promise<void> {
     const peerKey = imPeerKey(inboundMessage.channel, inboundMessage.accountId, inboundMessage.scope, inboundMessage.peerId)
     // 斜杠指令在合流/绑定之前就地执行，文本永不入会话（含 @机器人 前缀）。
-    if (await handleImCommandIfAny(deps, inboundMessage, peerKey, sendNotice)) return
+    if (await handleImCommandIfAny(deps, pendingPeers, inboundMessage, peerKey, sendNotice)) return
     const entry: ImCoalesceEntry = {
       inbound: inboundMessage,
       ...(options?.loadMedia === undefined ? {} : { loadMedia: options.loadMedia }),
@@ -319,11 +334,11 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
       if (passes >= IM_FLUSH_PENDING_MAX_PASSES || deps.now() - startedAt >= IM_FLUSH_PENDING_MAX_MS) {
         // 退出前只统计「还有事的 peer」：buffers 与 flushTimers 常常指同一个 peer，
         // 直接相加会把一个批次算成两份。剩余批次仍有各自的窗口定时器兜底。
-        const pendingPeers = new Set([...buffers.keys(), ...flushTimers.keys(), ...flushing.keys()])
-        if (pendingPeers.size === 0) return
+        const pendingKeys = new Set([...buffers.keys(), ...flushTimers.keys(), ...flushing.keys()])
+        if (pendingKeys.size === 0) return
         deps.log?.note(
           'warn',
-          `flushPending stopped after ${passes} pass(es): ${pendingPeers.size} peer batch(es) are still pending; the per-peer window timers keep flushing them`,
+          `flushPending stopped after ${passes} pass(es): ${pendingKeys.size} peer batch(es) are still pending; the per-peer window timers keep flushing them`,
         )
         return
       }
@@ -384,6 +399,12 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
       return undefined
     }
     if (!imAccessAllows(settings, inboundMessage.scope, inboundMessage.peerId)) {
+      // 未放行的群聊也要进面板待办：否则用户只能翻日志找群 id 才能把群加进
+      // 白名单（决策 2026-11-25-im-group-discovery）。只记元数据（时间与安全
+      // 昵称），不落正文、不回执、不物化媒体；`disabled` 是明确关闭，不记录。
+      if (inboundMessage.scope === 'group' && settings.groupMode === 'allowlist') {
+        await rememberPendingPeer(peerKey, inboundMessage, alias, entry.at)
+      }
       deps.log?.note(
         'warn',
         `dropped a ${inboundMessage.channel}/${inboundMessage.scope} message from ${alias}: the access policy does not allow this peer (mode is allowlist and the peer is not listed, or the scope is disabled)`,
@@ -555,7 +576,7 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
 
   /**
    * 未绑定待办：只记时间与平台显示名（绝不把 openid 前缀当名字）。
-   * 每次写入按 lastAt 裁剪到最近 50 条，陌生人群刷不爆 state。
+   * 每次写入按 lastAt 裁剪到最近 50 条；待办只在进程内，不写 state.json。
    */
   async function rememberPendingPeer(
     peerKey: string,
@@ -563,26 +584,15 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
     alias: string,
     now: number,
   ): Promise<void> {
-    const senderName = message.scope === 'group' ? displaySenderNameOf(message) : undefined
-    const next = await deps.db.updateState((current) => {
-      // 绑定可能在本条入站读到「没有绑定」之后、写 pending 之前完成；此时以绑定为准，
-      // 不再长出一条同 key 的待办。
-      if (current.imPeers?.[peerKey] !== undefined) return {}
-      const pending = { ...(current.imPendingPeers ?? {}) }
-      pending[peerKey] = {
-        lastAt: now,
-        ...(senderName === undefined ? {} : { senderName }),
-      }
-      const recent = Object.entries(pending)
-        .sort((left, right) => right[1].lastAt - left[1].lastAt)
-        .slice(0, MAX_PENDING_PEERS)
-      return { imPendingPeers: Object.fromEntries(recent) }
-    })
-    if (next.imPeers?.[peerKey] !== undefined) {
+    // 绑定可能在本条入站读到「没有绑定」之后、写待办之前完成；此时以绑定为准，
+    // 不再长出一条同 key 的待办。待办只在内存里，不产生任何 state 写入。
+    const state = await deps.db.getState()
+    if (state.imPeers?.[peerKey] !== undefined) {
       deps.log?.note('debug', `binding for ${alias} appeared before the pending write; pending not recorded`)
       return
     }
-    deps.log?.note('info', `no binding for ${alias}; recorded it in the IM panel pending peers`)
+    pendingPeers.remember(peerKey, message, now)
+    deps.log?.note('info', `no binding for ${alias}; recorded it in the in-memory IM panel pending peers`)
   }
 
   async function sendText(peerKey: string, text: string, options?: { passiveReplyTo?: string }): Promise<ImSendOutcome> {
@@ -757,6 +767,11 @@ export function createImRouter(deps: ImRouterDeps): ImRouter {
     sendText,
     sendMedia,
     resolveMessageRef: (ref: string) => messageRefs.resolve(ref),
+    pendingPeers: () => pendingPeers.list(),
+    forgetPendingPeer: (peerKey: string) => { pendingPeers.forget(peerKey) },
+    forgetPendingPeersForAccount: (channel: ImChannelId, accountId: string) => {
+      pendingPeers.forgetAccount(channel, accountId)
+    },
   }
 }
 
