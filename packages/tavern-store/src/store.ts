@@ -40,6 +40,7 @@ import {
   encodeCharx,
   encodeCharacterCardJson,
   encodeCharacterCardPng,
+  isChatId,
   listRegexScriptEntries,
   parseCharacterBook,
   parseChatLog,
@@ -1574,6 +1575,23 @@ export class TavernStore {
   }
 
   async deletePreset(name: string): Promise<void> {
+    await this.removePresetFile(name)
+    // 预设级 regex 由预设文件派生：文件删除后物化副本必须一起走，否则
+    // regexScriptPresetOwners 会长期指向一个不存在的预设。
+    const targetStem = safeFileName(name)
+    await this.updateState((current) => {
+      const owned = new Set(Object.entries(current.regexScriptPresetOwners ?? {})
+        .filter(([, owner]) => owner === name || safeFileName(owner) === targetStem)
+        .map(([id]) => id))
+      return owned.size === 0 ? {} : dropRegexScriptsById(current, owned)
+    })
+  }
+
+  /**
+   * 仅删除 `presets/<name>.json`，不动派生 regex。重命名专用：新预设文件已经
+   * 按新名写好，旧文件退场，物化脚本的归属留给后续 remap。
+   */
+  async removePresetFile(name: string): Promise<void> {
     await fs.rm(path.join(this.root, 'presets', `${safeFileName(name)}.json`), { force: true })
   }
 
@@ -2041,13 +2059,14 @@ export class TavernStore {
   }
 
   /**
-   * 正则归属管理入口（bootstrap / GET regex 调用）：先跑版本迁移，再清掉没有
-   * 对应角色卡文件的卡级脚本。后者是旧版本删卡只删文件留下的脏数据：脚本仍带着
-   * 已删卡的归属，同名新卡导入后会被当成它的脚本重新生效。
+   * 正则归属管理入口（bootstrap / GET regex 调用）：先跑版本迁移，再清掉来源
+   * 文件已不存在的卡级/预设级脚本。后者是旧版本删卡/删预设只删文件留下的脏
+   * 数据：脚本仍带着已删来源的归属，同名新来源导入后会被当成它的脚本重新生效。
    */
   async ensureRegexScriptOwners(): Promise<void> {
     await this.migrateRegexScriptOwners()
     await this.pruneOrphanedCardRegexScripts()
+    await this.pruneOrphanedPresetRegexScripts()
   }
 
   /**
@@ -2131,6 +2150,29 @@ export class TavernStore {
     await this.updateState((current) => {
       // 只删仍挂在同一归属下的条目：读盘到写盘之间同 id 可能已被别的来源接管。
       const ids = new Set(Object.entries(current.regexScriptOwners ?? {})
+        .filter(([id, owner]) => orphaned.get(id) === owner)
+        .map(([id]) => id))
+      return ids.size === 0 ? {} : dropRegexScriptsById(current, ids)
+    })
+  }
+
+  /**
+   * 预设级脚本同样由预设文件派生：预设文件已不存在时（旧版本删预设只删文件，
+   * 或外部直接删文件），清除这些物化副本，避免归属表指向不存在的预设。
+   * 只在确有孤儿时写盘，常规 bootstrap 轮询不产生额外水位变化。
+   */
+  private async pruneOrphanedPresetRegexScripts(): Promise<void> {
+    const state = await this.getState()
+    const owners = state.regexScriptPresetOwners
+    if (owners === undefined) return
+    const stems = new Set(await this.listPresets())
+    const orphaned = new Map<string, string>()
+    for (const [id, owner] of Object.entries(owners)) {
+      if (!stems.has(safeFileName(owner))) orphaned.set(id, owner)
+    }
+    if (orphaned.size === 0) return
+    await this.updateState((current) => {
+      const ids = new Set(Object.entries(current.regexScriptPresetOwners ?? {})
         .filter(([id, owner]) => orphaned.get(id) === owner)
         .map(([id]) => id))
       return ids.size === 0 ? {} : dropRegexScriptsById(current, ids)
@@ -2985,7 +3027,7 @@ function timestamp(): string {
 }
 
 function safeChatFileName(name: string): string {
-  if (!/^[A-Za-z0-9@ _.-]+\.jsonl$/.test(name) || name.includes('..')) throw new Error('invalid chat id')
+  if (!isChatId(name)) throw new Error('invalid chat id')
   return name
 }
 

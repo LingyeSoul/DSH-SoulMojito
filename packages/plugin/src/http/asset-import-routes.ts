@@ -100,7 +100,8 @@ export async function handlePresetUpdateRoute(
   parsePresetOrThrow(data)
   await db.putPreset(name, data)
   await emitAssetsSaved('preset', name)
-  if (name !== oldName) await db.deletePreset(oldName)
+  // Remap ownership before the old file leaves: a concurrent bootstrap pruning
+  // orphaned preset scripts must never see the old owner without its file.
   const state = await db.updateState((current) => ({
     activePreset: current.activePreset === oldName ? name : current.activePreset,
     ...(name !== oldName && current.regexScriptPresetOwners !== undefined
@@ -110,6 +111,7 @@ export async function handlePresetUpdateRoute(
         }
       : {}),
   }))
+  if (name !== oldName) await db.removePresetFile(oldName)
   // 内容或名字变化都要写穿 AgentTavern 投影缓存（激活预设可能是这个）。
   await emitAgentPresetChanged()
   await refreshActivePrompt()

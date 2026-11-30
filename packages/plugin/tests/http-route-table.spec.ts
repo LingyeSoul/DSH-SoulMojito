@@ -279,6 +279,17 @@ describe('HTTP route table (moved routes)', () => {
     expect(stored?.chat.messages.length).toBe(3)
     expect(stored?.chat.messages[2]?.['mes']).toBe('line three')
 
+    // SillyTavern chat files routinely carry Chinese names; import must keep them verbatim.
+    const chineseName = '中文聊天 【场景】 1'
+    const chinese = await call('POST', '/api/dsh-soulmojito/import/chat', {
+      character: CHARACTER_A,
+      name: chineseName,
+      content,
+    })
+    expect(chinese.status).toBe(200)
+    expect(json(chinese)).toMatchObject({ ok: true, chatId: `${chineseName}.jsonl`, name: chineseName })
+    expect(await store.getChatSnapshot(CHARACTER_A, `${chineseName}.jsonl`)).toBeDefined()
+
     // 重名不覆盖：原文件内容必须原样保留。
     const replaced = jsonl([{ name: 'User', is_user: true, is_system: false, send_date: '2026-11-12 11:00', mes: 'replacement' }])
     const clash = await call('POST', '/api/dsh-soulmojito/import/chat', {

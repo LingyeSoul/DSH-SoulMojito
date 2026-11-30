@@ -11,6 +11,7 @@ describe('text completion presets', () => {
     expect(detectPresetKind({ prompts: [], prompt_order: [] })).toBe('chat-completion')
     expect(detectPresetKind({ story_string: '{{description}}' })).toBe('context')
     expect(detectPresetKind({ input_prefix: '\nUser: ', output_prefix: '\nAI: ' })).toBe('instruct')
+    expect(detectPresetKind({ input_sequence: '\nUser: ', output_sequence: '\nAI: ' })).toBe('instruct')
     expect(detectPresetKind({ temp: 0.7, rep_pen: 1.1 })).toBe('textgen-sampler')
     // ST presets/sysprompt/*.json 与 presets/reasoning/*.json 的形态
     expect(detectPresetKind({ name: 'Actor', content: 'You are {{char}}.', post_history: '' })).toBe('sysprompt')
@@ -43,6 +44,26 @@ describe('text completion presets', () => {
     expect(ir.inputPrefix).toBe('<|user|>')
     expect(ir.outputPrefix).toBe('<|bot|>')
     expect(ir.inputSuffix).toBe('')
+    expect(ir.namesBehavior).toBe(1)
+    expect(ir.wrap).toBe(true)
+  })
+
+  it('parses ST 1.18 instruct sequences', () => {
+    const ir = parseInstructTemplate({
+      name: 'Alpaca',
+      input_sequence: '### Instruction:',
+      output_sequence: '### Response:',
+      input_suffix: '\n\n',
+      output_suffix: '\n\n',
+      system_sequence: '### Input:',
+      system_suffix: '\n\n',
+      names_behavior: 'force',
+      wrap: true,
+    })
+    expect(ir.inputPrefix).toBe('### Instruction:')
+    expect(ir.outputPrefix).toBe('### Response:')
+    expect(ir.inputSuffix).toBe('\n\n')
+    expect(ir.systemSequence).toBe('### Input:')
     expect(ir.namesBehavior).toBe(1)
     expect(ir.wrap).toBe(true)
   })

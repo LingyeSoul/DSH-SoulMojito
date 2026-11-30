@@ -54,6 +54,9 @@ var CRC_TABLE = (() => {
   return table;
 })();
 
+// packages/tavern-format/lib/chat.js
+var UNICODE_CONTROL_OR_FORMAT = new RegExp("\\p{C}", "u");
+
 // packages/tavern-format/lib/zip.js
 var DEFAULT_ZIP_LIMITS = {
   maxEntries: 256,

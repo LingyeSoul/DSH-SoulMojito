@@ -19,7 +19,7 @@
 
 - **世界书**：`collectWorldInfoBooks(db, state, characterName, character, chatId)` 已按当前会话角色读取 `extensions.world`，但导入、切换 `activeCharacter`、会话绑定三个入口此前把链接书并入全局 `activeWorlds`，导致别的角色聊天也带上它。现在三个入口都不再写 `activeWorlds`；绑定书只在所属卡的会话由 `collectWorldInfoBooks` 自动并入，手动勾选列表保持用户所有。
 - **正则（角色卡）**：卡导入时脚本仍物化为全局条目（面板可编辑、存量回填语义不变），同时登记 `regexScriptOwners[script.id] = 卡名`。`collectRegexScripts` 只保留「无归属」或「来源命中」的脚本；卡内脚本仍按 `scriptName` 合并兜底，因此别的卡占用同名全局条目时，当前卡的卡内版本仍可生效。JSR `regex.get` / `regex.format` 走同一生效集；面板按归属显示并锁定非本卡脚本的开关（置灰），编辑面保留。
-- **正则（预设）**：预设 `extensions.regex_scripts` 导入时同样物化，并登记 `regexScriptPresetOwners[script.id] = 预设名`。生效条件是 `activePreset` 等于归属预设；预设切换后旧预设脚本自动停用。卡与预设同时登记同一脚本时按并集处理（任一来源命中即生效）；从一侧导入同名脚本会解除另一侧归属（内容以最近一次物化为准）。预设改名时归属值同步新名，删除预设后其脚本自然停用。
+- **正则（预设）**：预设 `extensions.regex_scripts` 导入时同样物化，并登记 `regexScriptPresetOwners[script.id] = 预设名`。生效条件是 `activePreset` 等于归属预设；预设切换后旧预设脚本自动停用。卡与预设同时登记同一脚本时按并集处理（任一来源命中即生效）；从一侧导入同名脚本会解除另一侧归属（内容以最近一次物化为准）。预设改名时归属值同步新名；删除预设的清理语义见 [`2026-11-30-st-import-compat.md`](2026-11-30-st-import-compat.md)。
 - **手动启停**：`activeWorlds` 与脚本 `disabled` 字段仍是用户的手动面；插件只做会话级自动过滤/注入，不改写用户勾选或禁用状态。
 
 ## 边界

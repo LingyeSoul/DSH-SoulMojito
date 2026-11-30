@@ -40,15 +40,22 @@ export function serializeChatLog(ir: ChatLogIR): string {
 /* ------------------------- 聊天文件身份与命名 ------------------------- */
 
 /**
- * 聊天 id 字符集与 `TavernStore.safeChatFileName` 同源：id 就是磁盘文件名，
- * 也是 URL 路径段。`#` 不在集合内（ST 的 `- checkpoint #N` 字面量因此落成
- * `- checkpoint N`），`/`、`%`、`:` 同样不可用——`/` 会撕裂路由段，`%`/`:` 在
- * URI 里需要转义且 Windows 文件名禁用 `:`。
+ * 聊天 id 与 `TavernStore.safeChatFileName` 同源：id 就是磁盘文件名，也是
+ * URL 路径段。允许中文等 Unicode 文件名，但拒绝路径分隔符、Windows 禁用
+ * 字符、URL 分隔符 `#`/`%`、控制/格式字符与 `..`（`#` 仍不放开：ST 的
+ * `- checkpoint #N` 字面量因此落成 `- checkpoint N`）。
  */
-const CHAT_ID = /^[A-Za-z0-9@ _.-]+\.jsonl$/
+const CHAT_ID_EXTENSION = '.jsonl'
+const CHAT_ID_FORBIDDEN = /[\\/:*?"<>|#%]/u
+const UNICODE_CONTROL_OR_FORMAT = /\p{C}/u
 
 export function isChatId(value: unknown): value is string {
-  return typeof value === 'string' && CHAT_ID.test(value) && !value.includes('..')
+  return typeof value === 'string'
+    && value.length > CHAT_ID_EXTENSION.length
+    && value.endsWith(CHAT_ID_EXTENSION)
+    && !value.includes('..')
+    && !CHAT_ID_FORBIDDEN.test(value)
+    && !UNICODE_CONTROL_OR_FORMAT.test(value)
 }
 
 /**
@@ -61,7 +68,7 @@ export function chatIdOf(name: string): string {
   const id = /\.jsonl$/i.test(trimmed) ? trimmed : `${trimmed}.jsonl`
   if (!isChatId(id)) {
     throw new ChatFormatError(
-      `chat name '${name}' is not a valid chat id; allowed characters are letters, digits, space, @ . _ - and it must not contain '..'`,
+      `chat name '${name}' is not a valid chat id; it must end with '.jsonl' and must not contain path separators, '..', control characters, or any of < > : " | ? * # %`,
     )
   }
   return id

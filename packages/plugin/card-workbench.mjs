@@ -759,6 +759,9 @@ function parsePreset(obj) {
   return { prompts, promptOrder, sampler };
 }
 
+// packages/tavern-format/src/chat.ts
+var UNICODE_CONTROL_OR_FORMAT = new RegExp("\\p{C}", "u");
+
 // node_modules/.pnpm/fflate@0.8.3/node_modules/fflate/esm/index.mjs
 import { createRequire } from "module";
 var require2 = createRequire("/");
@@ -2558,6 +2561,12 @@ function serializeChatLog(ir) {
   const lines = [JSON.stringify(ir.header), ...ir.messages.map((m) => JSON.stringify(m))];
   return lines.join("\n") + "\n";
 }
+var CHAT_ID_EXTENSION = ".jsonl";
+var CHAT_ID_FORBIDDEN = /[\\/:*?"<>|#%]/u;
+var UNICODE_CONTROL_OR_FORMAT2 = new RegExp("\\p{C}", "u");
+function isChatId(value) {
+  return typeof value === "string" && value.length > CHAT_ID_EXTENSION.length && value.endsWith(CHAT_ID_EXTENSION) && !value.includes("..") && !CHAT_ID_FORBIDDEN.test(value) && !UNICODE_CONTROL_OR_FORMAT2.test(value);
+}
 
 // packages/tavern-format/lib/zip.js
 var ZipArchiveError = class extends Error {
@@ -3695,6 +3704,18 @@ var TavernStore = class _TavernStore {
     return files.filter((f) => f.endsWith(".json")).map((f) => f.replace(/\.json$/, "")).sort();
   }
   async deletePreset(name2) {
+    await this.removePresetFile(name2);
+    const targetStem = safeFileName(name2);
+    await this.updateState((current) => {
+      const owned = new Set(Object.entries(current.regexScriptPresetOwners ?? {}).filter(([, owner]) => owner === name2 || safeFileName(owner) === targetStem).map(([id]) => id));
+      return owned.size === 0 ? {} : dropRegexScriptsById(current, owned);
+    });
+  }
+  /**
+   * 仅删除 `presets/<name>.json`，不动派生 regex。重命名专用：新预设文件已经
+   * 按新名写好，旧文件退场，物化脚本的归属留给后续 remap。
+   */
+  async removePresetFile(name2) {
     await fs2.rm(path.join(this.root, "presets", `${safeFileName(name2)}.json`), { force: true });
   }
   /* ----------------------------- persona ----------------------------- */
@@ -4098,13 +4119,14 @@ var TavernStore = class _TavernStore {
     return { imported, skipped: counters.skipped + pending.length - imported, invalid: counters.invalid, scanned };
   }
   /**
-   * 正则归属管理入口（bootstrap / GET regex 调用）：先跑版本迁移，再清掉没有
-   * 对应角色卡文件的卡级脚本。后者是旧版本删卡只删文件留下的脏数据：脚本仍带着
-   * 已删卡的归属，同名新卡导入后会被当成它的脚本重新生效。
+   * 正则归属管理入口（bootstrap / GET regex 调用）：先跑版本迁移，再清掉来源
+   * 文件已不存在的卡级/预设级脚本。后者是旧版本删卡/删预设只删文件留下的脏
+   * 数据：脚本仍带着已删来源的归属，同名新来源导入后会被当成它的脚本重新生效。
    */
   async ensureRegexScriptOwners() {
     await this.migrateRegexScriptOwners();
     await this.pruneOrphanedCardRegexScripts();
+    await this.pruneOrphanedPresetRegexScripts();
   }
   /**
    * 归属表迁移（版本 3，2026-10-23）：扫描全部角色卡/预设，确保每个来源的
@@ -4181,6 +4203,26 @@ var TavernStore = class _TavernStore {
     if (orphaned.size === 0) return;
     await this.updateState((current) => {
       const ids = new Set(Object.entries(current.regexScriptOwners ?? {}).filter(([id, owner]) => orphaned.get(id) === owner).map(([id]) => id));
+      return ids.size === 0 ? {} : dropRegexScriptsById(current, ids);
+    });
+  }
+  /**
+   * 预设级脚本同样由预设文件派生：预设文件已不存在时（旧版本删预设只删文件，
+   * 或外部直接删文件），清除这些物化副本，避免归属表指向不存在的预设。
+   * 只在确有孤儿时写盘，常规 bootstrap 轮询不产生额外水位变化。
+   */
+  async pruneOrphanedPresetRegexScripts() {
+    const state = await this.getState();
+    const owners = state.regexScriptPresetOwners;
+    if (owners === void 0) return;
+    const stems = new Set(await this.listPresets());
+    const orphaned = /* @__PURE__ */ new Map();
+    for (const [id, owner] of Object.entries(owners)) {
+      if (!stems.has(safeFileName(owner))) orphaned.set(id, owner);
+    }
+    if (orphaned.size === 0) return;
+    await this.updateState((current) => {
+      const ids = new Set(Object.entries(current.regexScriptPresetOwners ?? {}).filter(([id, owner]) => orphaned.get(id) === owner).map(([id]) => id));
       return ids.size === 0 ? {} : dropRegexScriptsById(current, ids);
     });
   }
@@ -4757,7 +4799,7 @@ function timestamp() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}@${pad(d.getHours())}h ${pad(d.getMinutes())}m ${pad(d.getSeconds())}s ${pad(d.getMilliseconds(), 3)}ms`;
 }
 function safeChatFileName(name2) {
-  if (!/^[A-Za-z0-9@ _.-]+\.jsonl$/.test(name2) || name2.includes("..")) throw new Error("invalid chat id");
+  if (!isChatId(name2)) throw new Error("invalid chat id");
   return name2;
 }
 function chatBytes(log) {

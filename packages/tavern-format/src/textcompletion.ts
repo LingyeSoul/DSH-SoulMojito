@@ -3,8 +3,8 @@
  *
  * - Context 模板（presets/context/*.json）：`story_string`（Handlebars 子集，见
  *   tavern-pipeline 的装配实现）+ story 注入位置/深度/角色等。
- * - Instruct 模板（presets/instruct/*.json）：`input_prefix`/`output_prefix` 等消息
- *   包装序列。
+ * - Instruct 模板（presets/instruct/*.json）：`input_sequence`/`output_sequence`
+ *   （ST 1.18 起的字段）或 legacy `input_prefix`/`output_prefix` 等消息包装序列。
  * - 采样器（presets/textgen/*.json）：temp/rep_pen/top_k… 无 prompts[] 结构。
  * - sysprompt（`{name, content, post_history?}`）与 reasoning
  *   （`{name, prefix, suffix, separator?}`）：见 preset.ts，只识别 + 最小校验，
@@ -65,7 +65,9 @@ export class TextCompletionFormatError extends Error {
 export function detectPresetKind(obj: Record<string, unknown>): PresetKind {
   if (Array.isArray(obj['prompts']) && Array.isArray(obj['prompt_order'])) return 'chat-completion'
   if (typeof obj['story_string'] === 'string') return 'context'
-  if (typeof obj['input_prefix'] === 'string' && typeof obj['output_prefix'] === 'string') return 'instruct'
+  const hasInput = typeof obj['input_sequence'] === 'string' || typeof obj['input_prefix'] === 'string'
+  const hasOutput = typeof obj['output_sequence'] === 'string' || typeof obj['output_prefix'] === 'string'
+  if (hasInput && hasOutput) return 'instruct'
   if (typeof obj['temp'] === 'number' || typeof obj['rep_pen'] === 'number' || typeof obj['top_k'] === 'number') {
     return 'textgen-sampler'
   }
@@ -94,19 +96,19 @@ export function parseContextTemplate(obj: Record<string, unknown>): ContextTempl
 
 export function parseInstructTemplate(obj: Record<string, unknown>): InstructTemplateIR {
   if (detectPresetKind(obj) !== 'instruct') {
-    throw new TextCompletionFormatError('preset is not an instruct template (missing prefixes)')
+    throw new TextCompletionFormatError('preset is not an instruct template (missing input/output prefixes or sequences)')
   }
   return {
     systemPromptPrefix: str(obj['system_prompt_prefix']),
     systemPromptSuffix: str(obj['system_prompt_suffix']),
-    inputPrefix: str(obj['input_prefix']),
+    inputPrefix: firstString(obj, ['input_sequence', 'input_prefix']),
     inputSuffix: str(obj['input_suffix']),
-    outputPrefix: str(obj['output_prefix']),
+    outputPrefix: firstString(obj, ['output_sequence', 'output_prefix']),
     outputSuffix: str(obj['output_suffix']),
     systemSequence: str(obj['system_sequence']),
     systemSequenceEnd: str(obj['system_sequence_end']),
     stopSequence: str(obj['stop_sequence']),
-    namesBehavior: num(obj['names_behavior'], 0),
+    namesBehavior: namesBehaviorOf(obj['names_behavior']),
     wrap: bool(obj['wrap'], false),
     sampler: obj,
   }
@@ -116,6 +118,22 @@ export function parseInstructTemplate(obj: Record<string, unknown>): InstructTem
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+function firstString(obj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const value = obj[key]
+    if (typeof value === 'string') return value
+  }
+  return ''
+}
+
+/** ST 1.18 uses string values (`none`/`force`/`always`); legacy presets used numbers. */
+function namesBehaviorOf(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (value === 'always') return 2
+  if (value === 'force') return 1
+  return 0
 }
 
 function num(value: unknown, fallback: number): number {

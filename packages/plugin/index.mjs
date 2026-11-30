@@ -950,7 +950,10 @@ function serializeChatLog(ir) {
   const lines = [JSON.stringify(ir.header), ...ir.messages.map((m) => JSON.stringify(m))];
   return lines.join("\n") + "\n";
 }
-var ChatFormatError;
+function isChatId(value) {
+  return typeof value === "string" && value.length > CHAT_ID_EXTENSION.length && value.endsWith(CHAT_ID_EXTENSION) && !value.includes("..") && !CHAT_ID_FORBIDDEN.test(value) && !UNICODE_CONTROL_OR_FORMAT.test(value);
+}
+var ChatFormatError, CHAT_ID_EXTENSION, CHAT_ID_FORBIDDEN, UNICODE_CONTROL_OR_FORMAT;
 var init_chat = __esm({
   "packages/tavern-format/lib/chat.js"() {
     "use strict";
@@ -960,6 +963,9 @@ var init_chat = __esm({
         this.name = "ChatFormatError";
       }
     };
+    CHAT_ID_EXTENSION = ".jsonl";
+    CHAT_ID_FORBIDDEN = /[\\/:*?"<>|#%]/u;
+    UNICODE_CONTROL_OR_FORMAT = new RegExp("\\p{C}", "u");
   }
 });
 
@@ -2787,7 +2793,7 @@ function timestamp() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}@${pad(d.getHours())}h ${pad(d.getMinutes())}m ${pad(d.getSeconds())}s ${pad(d.getMilliseconds(), 3)}ms`;
 }
 function safeChatFileName(name2) {
-  if (!/^[A-Za-z0-9@ _.-]+\.jsonl$/.test(name2) || name2.includes("..")) throw new Error("invalid chat id");
+  if (!isChatId(name2)) throw new Error("invalid chat id");
   return name2;
 }
 function chatBytes(log2) {
@@ -3726,6 +3732,18 @@ var init_store = __esm({
         return files.filter((f) => f.endsWith(".json")).map((f) => f.replace(/\.json$/, "")).sort();
       }
       async deletePreset(name2) {
+        await this.removePresetFile(name2);
+        const targetStem = safeFileName(name2);
+        await this.updateState((current) => {
+          const owned = new Set(Object.entries(current.regexScriptPresetOwners ?? {}).filter(([, owner]) => owner === name2 || safeFileName(owner) === targetStem).map(([id]) => id));
+          return owned.size === 0 ? {} : dropRegexScriptsById(current, owned);
+        });
+      }
+      /**
+       * 仅删除 `presets/<name>.json`，不动派生 regex。重命名专用：新预设文件已经
+       * 按新名写好，旧文件退场，物化脚本的归属留给后续 remap。
+       */
+      async removePresetFile(name2) {
         await fs2.rm(path.join(this.root, "presets", `${safeFileName(name2)}.json`), { force: true });
       }
       /* ----------------------------- persona ----------------------------- */
@@ -4129,13 +4147,14 @@ var init_store = __esm({
         return { imported, skipped: counters.skipped + pending.length - imported, invalid: counters.invalid, scanned };
       }
       /**
-       * 正则归属管理入口（bootstrap / GET regex 调用）：先跑版本迁移，再清掉没有
-       * 对应角色卡文件的卡级脚本。后者是旧版本删卡只删文件留下的脏数据：脚本仍带着
-       * 已删卡的归属，同名新卡导入后会被当成它的脚本重新生效。
+       * 正则归属管理入口（bootstrap / GET regex 调用）：先跑版本迁移，再清掉来源
+       * 文件已不存在的卡级/预设级脚本。后者是旧版本删卡/删预设只删文件留下的脏
+       * 数据：脚本仍带着已删来源的归属，同名新来源导入后会被当成它的脚本重新生效。
        */
       async ensureRegexScriptOwners() {
         await this.migrateRegexScriptOwners();
         await this.pruneOrphanedCardRegexScripts();
+        await this.pruneOrphanedPresetRegexScripts();
       }
       /**
        * 归属表迁移（版本 3，2026-10-23）：扫描全部角色卡/预设，确保每个来源的
@@ -4212,6 +4231,26 @@ var init_store = __esm({
         if (orphaned.size === 0) return;
         await this.updateState((current) => {
           const ids = new Set(Object.entries(current.regexScriptOwners ?? {}).filter(([id, owner]) => orphaned.get(id) === owner).map(([id]) => id));
+          return ids.size === 0 ? {} : dropRegexScriptsById(current, ids);
+        });
+      }
+      /**
+       * 预设级脚本同样由预设文件派生：预设文件已不存在时（旧版本删预设只删文件，
+       * 或外部直接删文件），清除这些物化副本，避免归属表指向不存在的预设。
+       * 只在确有孤儿时写盘，常规 bootstrap 轮询不产生额外水位变化。
+       */
+      async pruneOrphanedPresetRegexScripts() {
+        const state = await this.getState();
+        const owners = state.regexScriptPresetOwners;
+        if (owners === void 0) return;
+        const stems = new Set(await this.listPresets());
+        const orphaned = /* @__PURE__ */ new Map();
+        for (const [id, owner] of Object.entries(owners)) {
+          if (!stems.has(safeFileName(owner))) orphaned.set(id, owner);
+        }
+        if (orphaned.size === 0) return;
+        await this.updateState((current) => {
+          const ids = new Set(Object.entries(current.regexScriptPresetOwners ?? {}).filter(([id, owner]) => orphaned.get(id) === owner).map(([id]) => id));
           return ids.size === 0 ? {} : dropRegexScriptsById(current, ids);
         });
       }
@@ -9519,7 +9558,7 @@ function parsePreset(obj) {
   return { prompts, promptOrder, sampler };
 }
 function isSystemPromptPresetShape2(obj) {
-  return typeof obj["content"] === "string" && !Array.isArray(obj["prompts"]) && typeof obj["story_string"] !== "string" && typeof obj["input_prefix"] !== "string" && typeof obj["output_prefix"] !== "string";
+  return typeof obj["content"] === "string" && !Array.isArray(obj["prompts"]) && typeof obj["story_string"] !== "string" && typeof obj["input_prefix"] !== "string" && typeof obj["output_prefix"] !== "string" && typeof obj["input_sequence"] !== "string" && typeof obj["output_sequence"] !== "string";
 }
 function isReasoningTemplateShape2(obj) {
   return typeof obj["prefix"] === "string" && typeof obj["suffix"] === "string" && !Array.isArray(obj["prompts"]);
@@ -9585,16 +9624,16 @@ function serializeChatLog2(ir) {
   const lines = [JSON.stringify(ir.header), ...ir.messages.map((m) => JSON.stringify(m))];
   return lines.join("\n") + "\n";
 }
-function isChatId(value) {
-  return typeof value === "string" && CHAT_ID.test(value) && !value.includes("..");
+function isChatId2(value) {
+  return typeof value === "string" && value.length > CHAT_ID_EXTENSION2.length && value.endsWith(CHAT_ID_EXTENSION2) && !value.includes("..") && !CHAT_ID_FORBIDDEN2.test(value) && !UNICODE_CONTROL_OR_FORMAT2.test(value);
 }
 function chatIdOf(name2) {
   const trimmed = name2.trim();
   if (trimmed === "") throw new ChatFormatError2("chat name is required");
   const id = /\.jsonl$/i.test(trimmed) ? trimmed : `${trimmed}.jsonl`;
-  if (!isChatId(id)) {
+  if (!isChatId2(id)) {
     throw new ChatFormatError2(
-      `chat name '${name2}' is not a valid chat id; allowed characters are letters, digits, space, @ . _ - and it must not contain '..'`
+      `chat name '${name2}' is not a valid chat id; it must end with '.jsonl' and must not contain path separators, '..', control characters, or any of < > : " | ? * # %`
     );
   }
   return id;
@@ -9722,7 +9761,7 @@ function assertImportedMessage(message, line) {
     throw new ChatFormatError2(`line ${line}: message 'swipe_info' must be an array of objects`);
   }
 }
-var ChatFormatError2, CHAT_ID;
+var ChatFormatError2, CHAT_ID_EXTENSION2, CHAT_ID_FORBIDDEN2, UNICODE_CONTROL_OR_FORMAT2;
 var init_chat2 = __esm({
   "packages/tavern-format/src/chat.ts"() {
     "use strict";
@@ -9732,7 +9771,9 @@ var init_chat2 = __esm({
         this.name = "ChatFormatError";
       }
     };
-    CHAT_ID = /^[A-Za-z0-9@ _.-]+\.jsonl$/;
+    CHAT_ID_EXTENSION2 = ".jsonl";
+    CHAT_ID_FORBIDDEN2 = /[\\/:*?"<>|#%]/u;
+    UNICODE_CONTROL_OR_FORMAT2 = new RegExp("\\p{C}", "u");
   }
 });
 
@@ -9999,7 +10040,9 @@ var init_regex_script2 = __esm({
 function detectPresetKind(obj) {
   if (Array.isArray(obj["prompts"]) && Array.isArray(obj["prompt_order"])) return "chat-completion";
   if (typeof obj["story_string"] === "string") return "context";
-  if (typeof obj["input_prefix"] === "string" && typeof obj["output_prefix"] === "string") return "instruct";
+  const hasInput = typeof obj["input_sequence"] === "string" || typeof obj["input_prefix"] === "string";
+  const hasOutput = typeof obj["output_sequence"] === "string" || typeof obj["output_prefix"] === "string";
+  if (hasInput && hasOutput) return "instruct";
   if (typeof obj["temp"] === "number" || typeof obj["rep_pen"] === "number" || typeof obj["top_k"] === "number") {
     return "textgen-sampler";
   }
@@ -10024,25 +10067,38 @@ function parseContextTemplate(obj) {
 }
 function parseInstructTemplate(obj) {
   if (detectPresetKind(obj) !== "instruct") {
-    throw new TextCompletionFormatError("preset is not an instruct template (missing prefixes)");
+    throw new TextCompletionFormatError("preset is not an instruct template (missing input/output prefixes or sequences)");
   }
   return {
     systemPromptPrefix: str7(obj["system_prompt_prefix"]),
     systemPromptSuffix: str7(obj["system_prompt_suffix"]),
-    inputPrefix: str7(obj["input_prefix"]),
+    inputPrefix: firstString(obj, ["input_sequence", "input_prefix"]),
     inputSuffix: str7(obj["input_suffix"]),
-    outputPrefix: str7(obj["output_prefix"]),
+    outputPrefix: firstString(obj, ["output_sequence", "output_prefix"]),
     outputSuffix: str7(obj["output_suffix"]),
     systemSequence: str7(obj["system_sequence"]),
     systemSequenceEnd: str7(obj["system_sequence_end"]),
     stopSequence: str7(obj["stop_sequence"]),
-    namesBehavior: num4(obj["names_behavior"], 0),
+    namesBehavior: namesBehaviorOf(obj["names_behavior"]),
     wrap: bool6(obj["wrap"], false),
     sampler: obj
   };
 }
 function str7(value) {
   return typeof value === "string" ? value : "";
+}
+function firstString(obj, keys) {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string") return value;
+  }
+  return "";
+}
+function namesBehaviorOf(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value === "always") return 2;
+  if (value === "force") return 1;
+  return 0;
 }
 function num4(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -16165,7 +16221,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("765cf48") : void 0;
+  const commit = true ? normalizeCommit("4b1d7e1") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
@@ -43793,13 +43849,13 @@ async function handlePresetUpdateRoute(db, req, res, route) {
   parsePresetOrThrow(data);
   await db.putPreset(name2, data);
   await emitAssetsSaved("preset", name2);
-  if (name2 !== oldName) await db.deletePreset(oldName);
   const state = await db.updateState((current) => ({
     activePreset: current.activePreset === oldName ? name2 : current.activePreset,
     ...name2 !== oldName && current.regexScriptPresetOwners !== void 0 ? {
       regexScriptPresetOwners: Object.fromEntries(Object.entries(current.regexScriptPresetOwners).map(([id, owner]) => [id, owner === oldName ? name2 : owner]))
     } : {}
   }));
+  if (name2 !== oldName) await db.removePresetFile(oldName);
   await emitAgentPresetChanged();
   await refreshActivePrompt();
   return sendJson(res, 200, { ok: true, name: name2, kind: detectPresetKind(data), data, state });
@@ -45196,7 +45252,7 @@ function requiredRevision(value) {
 }
 function requireChatId(value, field2) {
   const text = requiredText2(value, field2);
-  if (!isChatId(text)) throw new HttpError(400, `${field2} is not a valid chat id`);
+  if (!isChatId2(text)) throw new HttpError(400, `${field2} is not a valid chat id`);
   return text;
 }
 function httpFromFormatError(error) {
@@ -45242,7 +45298,13 @@ async function importChatFile(db, input) {
   const name2 = requiredText2(input.name, "name");
   const content = requiredText2(input.content, "content");
   await requireCharacter(db, character);
-  const chatId = chatIdOf(name2);
+  const chatId = (() => {
+    try {
+      return chatIdOf(name2);
+    } catch (error) {
+      return httpFromFormatError(error);
+    }
+  })();
   const log2 = (() => {
     try {
       return parseImportedChatLog(content);

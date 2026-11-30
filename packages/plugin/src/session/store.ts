@@ -171,7 +171,13 @@ export async function importChatFile(db: TavernStore, input: ImportChatInput): P
   const name = requiredText(input.name, 'name')
   const content = requiredText(input.content, 'content')
   await requireCharacter(db, character)
-  const chatId = chatIdOf(name)
+  const chatId = (() => {
+    try {
+      return chatIdOf(name)
+    } catch (error) {
+      return httpFromFormatError(error)
+    }
+  })()
   const log = (() => {
     try {
       return parseImportedChatLog(content)

@@ -83,6 +83,12 @@ describe('预设导入闸门', () => {
   it('keeps validating the other preset families', () => {
     expect(() => parsePresetOrThrow({ prompts: [], prompt_order: [] })).not.toThrow()
     expect(() => parsePresetOrThrow({ input_prefix: '<|user|>', output_prefix: '<|bot|>' })).not.toThrow()
+    // ST 1.18 shipped instruct presets use *_sequence, not the legacy *_prefix pair.
+    expect(() => parsePresetOrThrow({
+      name: 'Alpaca', input_sequence: '### Instruction:', output_sequence: '### Response:',
+      input_suffix: '\n\n', output_suffix: '\n\n', system_sequence: '### Input:', system_suffix: '\n\n',
+      names_behavior: 'force', wrap: true,
+    })).not.toThrow()
     expect(() => parsePresetOrThrow({ temp: 0.7 })).not.toThrow()
   })
 

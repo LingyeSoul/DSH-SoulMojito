@@ -1281,6 +1281,30 @@ describe('internal Tavern session bridge occupation', () => {
     }
   })
 
+  it('deletes a preset together with its materialized regex scripts', async () => {
+    const presetName = 'Regex Delete Carrier'
+    const scriptName = 'preset delete strip'
+    try {
+      await store.importPreset(presetName, {
+        prompts: [],
+        extensions: { regex_scripts: [{ scriptName, findRegex: 'delete me', replaceString: '' }] },
+      })
+      const before = await store.getState()
+      const script = before.regexScripts.find((item) => item.scriptName === scriptName)
+      expect(script).toBeDefined()
+      expect(before.regexScriptPresetOwners?.[script!.id]).toBe(presetName)
+
+      const res = makeResponse()
+      await apiHandler(makeRequest({}, `/api/dsh-soulmojito/preset?name=${encodeURIComponent(presetName)}`, 'DELETE'), res)
+      expect(res.statusCode).toBe(200)
+      const after = await store.getState()
+      expect(after.regexScripts.some((item) => item.scriptName === scriptName)).toBe(false)
+      expect(Object.values(after.regexScriptPresetOwners ?? {})).not.toContain(presetName)
+    } finally {
+      await store.deletePreset(presetName)
+    }
+  })
+
   it('backfills regex scripts from presets imported before import-time materialization', async () => {
     const presetName = 'Legacy Regex Preset'
     const scriptName = 'legacy preset auto'

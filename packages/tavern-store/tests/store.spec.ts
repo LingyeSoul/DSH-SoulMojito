@@ -144,7 +144,7 @@ describe('TavernStore', () => {
     expect(reimported.regexScriptOwners?.['Doomed Card-script']).toBe('Doomed Card')
   }))
 
-  it('regex：卡文件缺失时剪掉遗留的卡级脚本（历史脏数据自愈）', withStore(async (store, dir) => {
+  it('regex：卡/预设文件缺失时剪掉遗留脚本，删除预设同时清掉其物化脚本', withStore(async (store, dir) => {
     const card = (name: string, scriptName: string) => ({
       ...sampleCard,
       data: {
@@ -157,24 +157,32 @@ describe('TavernStore', () => {
     })
     await store.importCharacter(card('Ghost Owner', 'Ghost Script'))
     await store.importCharacter(card('Live Owner', 'Live Script'))
+    await store.importPreset('Ghost Preset', {
+      prompts: [],
+      extensions: { regex_scripts: [{ id: 'ghost-preset-script', scriptName: 'Ghost Preset Script', findRegex: 'ghost', replaceString: '' }] },
+    })
     await store.importPreset('Live Preset', {
       prompts: [],
       extensions: { regex_scripts: [{ id: 'preset-script', scriptName: 'Preset Script', findRegex: 'preset', replaceString: '' }] },
     })
     // 完成一次归属迁移，让后续 ensure 走「版本已最新」的常规路径。
     await store.ensureRegexScriptOwners()
-    // 模拟旧版本删卡只删卡文件、state 里留下归属脚本的脏数据。
+    // 模拟旧版本删卡/删预设只删文件、state 里留下归属脚本的脏数据。
     await fsPromises.rm(path.join(dir, 'characters', 'Ghost Owner.json'), { force: true })
+    await fsPromises.rm(path.join(dir, 'presets', 'Ghost Preset.json'), { force: true })
 
     await store.ensureRegexScriptOwners()
     const state = await store.getState()
     expect(state.regexScripts.map((script) => script.scriptName).sort()).toEqual(['Live Script', 'Preset Script'])
     expect(Object.values(state.regexScriptOwners ?? {})).toEqual(['Live Owner'])
+    expect(Object.values(state.regexScriptPresetOwners ?? {})).toEqual(['Live Preset'])
 
-    // 预设脚本保持既有语义：删除预设后自然停用，不随卡级清理一起删除。
+    // 删除预设是物化脚本的生命周期终点：脚本与归属必须一起消失。
     await store.deletePreset('Live Preset')
     await store.ensureRegexScriptOwners()
-    expect((await store.getState()).regexScripts.map((script) => script.scriptName)).toContain('Preset Script')
+    const deleted = await store.getState()
+    expect(deleted.regexScripts.map((script) => script.scriptName)).not.toContain('Preset Script')
+    expect(Object.values(deleted.regexScriptPresetOwners ?? {})).not.toContain('Live Preset')
   }))
 
   it('角色：PNG 原样导入（合成 ExampleCard），导出保留图像与卡数据', withStore(async (store) => {

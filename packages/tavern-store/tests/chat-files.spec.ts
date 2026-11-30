@@ -62,9 +62,12 @@ describe('聊天文件 id 与命名', () => {
     expect(chatIdOf('Scene 1.jsonl')).toBe('Scene 1.jsonl')
     expect(chatIdOf('  Scene 1  ')).toBe('Scene 1.jsonl')
     expect(chatDisplayName('Scene 1.jsonl')).toBe('Scene 1')
-    // 中文/斜杠/`#` 都不在 store 的 id 字符集内：明确报错，不静默改名。
-    expect(() => chatIdOf('场景 1')).toThrow()
+    // SillyTavern 的聊天文件名大量含中文/全角标点：id 必须原样接受。
+    expect(chatIdOf('中文场景 1')).toBe('中文场景 1.jsonl')
+    expect(chatIdOf('【中文】场景 1')).toBe('【中文】场景 1.jsonl')
+    // 路径分隔符/`#` 等仍不可用：明确报错，不静默改名。
     expect(() => chatIdOf('a/b')).toThrow()
+    expect(() => chatIdOf('a#b')).toThrow()
     expect(() => chatIdOf('../escape')).toThrow()
     expect(() => chatIdOf('   ')).toThrow()
   })

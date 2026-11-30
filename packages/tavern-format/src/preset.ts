@@ -86,6 +86,8 @@ export function isSystemPromptPresetShape(obj: Record<string, unknown>): boolean
     && typeof obj['story_string'] !== 'string'
     && typeof obj['input_prefix'] !== 'string'
     && typeof obj['output_prefix'] !== 'string'
+    && typeof obj['input_sequence'] !== 'string'
+    && typeof obj['output_sequence'] !== 'string'
 }
 
 /** reasoning 模板形态判定：ST 只用 prefix/suffix（separator 可缺省）。 */
