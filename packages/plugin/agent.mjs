@@ -9212,7 +9212,8 @@ function status(missing) {
   return {
     available: missing.length === 0,
     missing: [...missing],
-    reasons: missing.map((name2) => REASONS[name2])
+    reasons: missing.map((name2) => REASONS[name2]),
+    details: []
   };
 }
 var AGENT_TAVERN_PRESET_ID, REASONS;
@@ -9276,7 +9277,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("4b1d7e1") : void 0;
+  const commit = true ? normalizeCommit("a164227") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {

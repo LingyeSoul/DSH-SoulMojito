@@ -12,6 +12,8 @@ export interface AgentTavernCapabilityStatus {
   available: boolean
   missing: AgentTavernCapabilityName[]
   reasons: string[]
+  /** Dynamic diagnostics (for example a preset mount failure) kept verbatim for the client. */
+  details: string[]
 }
 
 export interface AgentTavernCapabilities {
@@ -92,6 +94,7 @@ function status(missing: AgentTavernCapabilityName[]): AgentTavernCapabilityStat
     available: missing.length === 0,
     missing: [...missing],
     reasons: missing.map((name) => REASONS[name]),
+    details: [],
   }
 }
 
@@ -100,6 +103,11 @@ function unavailableWithReason(
   name: AgentTavernCapabilityName,
   detail: string,
 ): AgentTavernCapabilityStatus {
-  const missing = current.missing.includes(name) ? current.missing : [name, ...current.missing]
-  return { available: false, missing, reasons: [REASONS[name], detail, ...current.reasons] }
+  const alreadyMissing = current.missing.includes(name)
+  return {
+    available: false,
+    missing: alreadyMissing ? [...current.missing] : [name, ...current.missing],
+    reasons: alreadyMissing ? [...current.reasons] : [REASONS[name], ...current.reasons],
+    details: [detail, ...current.details],
+  }
 }

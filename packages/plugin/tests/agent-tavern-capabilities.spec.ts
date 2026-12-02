@@ -13,7 +13,7 @@ describe('AgentTavern host capabilities', () => {
       tools: true,
       durableEvents: true,
     })
-    expect(result.native).toEqual({ available: true, missing: [], reasons: [] })
+    expect(result.native).toEqual({ available: true, missing: [], reasons: [], details: [] })
     expect(result.managed.available).toBe(false)
     expect(result.managed.missing).toEqual(['agent/context', 'projection-aware-compaction'])
   })
@@ -34,7 +34,8 @@ describe('AgentTavern host capabilities', () => {
     }, { ensurePreset: async () => { throw new Error('preset root is read-only') } })
     expect(result.native.available).toBe(false)
     expect(result.native.missing).toContain('preset')
-    expect(result.native.reasons).toContain('preset root is read-only')
+    expect(result.native.details).toContain('preset root is read-only')
+    expect(result.native.reasons).not.toContain('preset root is read-only')
   })
 
   it('maps the rc.6 context into the narrow adapter', async () => {

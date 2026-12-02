@@ -224,6 +224,8 @@
 - [`2026-10-25-panel-editors-as-modals.md`](../decisions/2026-10-25-panel-editors-as-modals.md) — 管理面板编辑器改为弹窗
 - [`2026-11-01-panel-asset-viewers-as-modals.md`](../decisions/2026-11-01-panel-asset-viewers-as-modals.md) — 管理面板资产查看改为弹窗
 - [`2026-11-18-panel-manual.md`](../decisions/2026-11-18-panel-manual.md) — 面板「使用手册」分区：新手引导、ST 九维对照、功能地图与边界 FAQ
+- [`2026-12-02-panel-navigation-search-ux.md`](../decisions/2026-12-02-panel-navigation-search-ux.md) — 面板导航深度改进：别名搜索与键盘闭环、活动项显影、渲染序键盘导航、移动端分区目录、能力原因本地化
+- [`2026-12-02-sidebar-single-scroll.md`](../decisions/2026-12-02-sidebar-single-scroll.md) — 侧栏去嵌套滚动：插槽挂到原生列表前、宿主 scrollport 独占滚动、分区 preview/展开全部、面板聊天分区交给面板 body
 
 ### Mod 扩展
 

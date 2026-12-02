@@ -76,7 +76,7 @@
           ? snapshot.bootstrap.agentTavern?.managed
           : snapshot.bootstrap.agentTavern?.native
         if (!status?.available) {
-          const reason = status?.reasons?.join(' ') || translate('error.agentTavernUnavailable', { reason: 'host capability check failed' })
+          const reason = capabilityReasonText(status, translate) || translate('settings.capabilityUnknown')
           const error = new Error(translate('error.agentTavernUnavailable', { reason }))
           error.code = 'TAVERN_ARCHITECTURE_CONFLICT'
           error.status = 409

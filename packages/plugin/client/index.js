@@ -6927,6 +6927,13 @@ window.__ModuleLoader__.load({
       'settings.contextNative': 'DSH context',
       'settings.contextManaged': 'Agent memory',
       'settings.contextManagedUnavailable': 'Agent memory is unavailable: {reason}',
+      'settings.capability.preset': 'DSH agent preset mounting is unavailable.',
+      'settings.capability.scopedPrompt': 'DSH agent-scoped system prompt registration is unavailable.',
+      'settings.capability.tools': 'DSH native tool registration is unavailable.',
+      'settings.capability.durableEvents': 'DSH durable agent session events are unavailable.',
+      'settings.capability.agentContext': 'The host does not expose the agent/context history projection seam.',
+      'settings.capability.projectionAwareCompaction': 'The host cannot measure compaction against the effective AgentTavern projection.',
+      'settings.capabilityUnknown': 'host capability check failed',
       'settings.preloadAssets': 'Preload character and constant World Info when a new AgentTavern session starts',
       'settings.allowGlobalWrites': 'Allow AgentTavern tools to write memories and variables in the global scope',
       'settings.frontendAutoOpen': 'Open the right sidebar when a frontend appears (once per chat)',
@@ -7076,9 +7083,10 @@ window.__ModuleLoader__.load({
       'panel.close': 'Close panel',
       'panel.open': 'Open Tavern panel',
       'panel.nav': 'Tavern panel sections',
+      'panel.jump': 'Jump to section',
       // Section filter and fullscreen toggle (2026-10-21 nav rework). zh/en key
       // parity is enforced by the gates locale check.
-      'panel.searchPlaceholder': 'Search sections…',
+      'panel.searchPlaceholder': 'Search sections or features…',
       'panel.searchEmpty': 'No matching sections',
       'panel.expand': 'Full screen',
       'panel.collapse': 'Exit full screen',
@@ -7852,6 +7860,8 @@ window.__ModuleLoader__.load({
       'nav.loading': 'Loading…',
       'nav.noChats': 'No chats',
       'nav.noCharacters': 'No character cards',
+      'nav.showAll': 'Show all',
+      'nav.showLess': 'Show less',
       'nav.opening': 'Opening {name}',
       'nav.importChat': 'Import chat (.jsonl)',
       'nav.importChatFailed': 'Chat import failed',
@@ -8399,6 +8409,13 @@ window.__ModuleLoader__.load({
       'settings.contextNative': 'DSH 上下文',
       'settings.contextManaged': 'Agent 记忆',
       'settings.contextManagedUnavailable': 'Agent 记忆不可用：{reason}',
+      'settings.capability.preset': 'DSH Agent 预设挂载不可用。',
+      'settings.capability.scopedPrompt': 'DSH Agent 作用域系统提示词注册不可用。',
+      'settings.capability.tools': 'DSH 原生工具注册不可用。',
+      'settings.capability.durableEvents': 'DSH 持久化 Agent 会话事件不可用。',
+      'settings.capability.agentContext': '宿主未提供 agent/context 历史投影缝。',
+      'settings.capability.projectionAwareCompaction': '宿主无法按 AgentTavern 的实际投影度量压缩。',
+      'settings.capabilityUnknown': '宿主能力检查失败',
       'settings.preloadAssets': '新 AgentTavern 会话开始时预载角色信息和常驻世界书条目',
       'settings.allowGlobalWrites': '允许 AgentTavern 工具写入 global 作用域的记忆和变量',
       'settings.frontendAutoOpen': '美化前端出现时自动打开右侧栏（每聊天一次）',
@@ -8547,9 +8564,10 @@ window.__ModuleLoader__.load({
       'panel.close': '关闭面板',
       'panel.open': '打开酒馆面板',
       'panel.nav': '酒馆面板分区',
+      'panel.jump': '跳转分区',
       // 分区过滤与全屏（2026-10-21 导航重做）：搜索框占位/空态与全屏切换钮的
       // 文案。zh/en 键集镜像由 gates 的 locale 校验兜底。
-      'panel.searchPlaceholder': '搜索分区…',
+      'panel.searchPlaceholder': '搜索分区或功能…',
       'panel.searchEmpty': '没有匹配的分区',
       'panel.expand': '全屏',
       'panel.collapse': '退出全屏',
@@ -9316,6 +9334,8 @@ window.__ModuleLoader__.load({
       'nav.loading': '加载中…',
       'nav.noChats': '暂无聊天',
       'nav.noCharacters': '暂无角色卡',
+      'nav.showAll': '展开全部',
+      'nav.showLess': '收起列表',
       'nav.opening': '正在打开 {name}',
       'nav.importChat': '导入聊天（.jsonl）',
       'nav.importChatFailed': '聊天导入失败',
@@ -9861,8 +9881,8 @@ window.__ModuleLoader__.load({
       mods: [],
       modsAvailable: true,
       agentTavern: {
-        native: { available: false, missing: [], reasons: [] },
-        managed: { available: false, missing: [], reasons: [] },
+        native: { available: false, missing: [], reasons: [], details: [] },
+        managed: { available: false, missing: [], reasons: [], details: [] },
       },
       agentNovel: { available: false, missing: [], reasons: [] },
       // 宿主 /update 快照（bootstrap 里带的是磁盘缓存结论）。字段与
@@ -10755,7 +10775,7 @@ window.__ModuleLoader__.load({
           ? snapshot.bootstrap.agentTavern?.managed
           : snapshot.bootstrap.agentTavern?.native
         if (!status?.available) {
-          const reason = status?.reasons?.join(' ') || translate('error.agentTavernUnavailable', { reason: 'host capability check failed' })
+          const reason = capabilityReasonText(status, translate) || translate('settings.capabilityUnknown')
           const error = new Error(translate('error.agentTavernUnavailable', { reason }))
           error.code = 'TAVERN_ARCHITECTURE_CONFLICT'
           error.status = 409
@@ -13614,6 +13634,31 @@ window.__ModuleLoader__.load({
         error ? h('p', { className: 'dt-error' }, error) : null)
     }
 
+    // Host capability reasons arrive as English diagnostics. Map the known
+    // missing seams to locale keys, keep dynamic details (a preset mount error)
+    // verbatim, and fall back to the raw reason list only when no key matches.
+    const CAPABILITY_REASON_KEYS = {
+      preset: 'settings.capability.preset',
+      'scoped-prompt': 'settings.capability.scopedPrompt',
+      tools: 'settings.capability.tools',
+      'durable-events': 'settings.capability.durableEvents',
+      'agent/context': 'settings.capability.agentContext',
+      'projection-aware-compaction': 'settings.capability.projectionAwareCompaction',
+    }
+
+    function capabilityReasonText(capability, translate) {
+      const missing = Array.isArray(capability?.missing) ? capability.missing : []
+      const details = Array.isArray(capability?.details) ? capability.details : []
+      const localized = missing
+        .map((name) => CAPABILITY_REASON_KEYS[name] === undefined ? '' : translate(CAPABILITY_REASON_KEYS[name]))
+        .filter((text) => text !== '')
+      const reasons = Array.isArray(capability?.reasons) ? capability.reasons : []
+      const fallback = localized.length === 0 && reasons.length > 0 ? reasons.join(' ') : ''
+      return [...localized, ...(fallback === '' ? [] : [fallback]), ...details]
+        .filter((text) => text !== '')
+        .join(' ')
+    }
+
     function ActiveSetupBand() {
       const state = useTavernStore()
       const t = useTranslate()
@@ -13744,7 +13789,7 @@ window.__ModuleLoader__.load({
                   }, t('settings.contextManaged'))),
                 bootstrap.agentTavern?.managed?.available !== true
                   ? h('p', { className: 'dt-hint' }, t('settings.contextManagedUnavailable', {
-                    reason: bootstrap.agentTavern?.managed?.reasons?.join(' ') || 'host capability check failed',
+                    reason: capabilityReasonText(bootstrap.agentTavern?.managed, t) || t('settings.capabilityUnknown'),
                   }))
                   : null))
             : null,
@@ -16109,17 +16154,24 @@ window.__ModuleLoader__.load({
         const attach = () => {
           frame = 0
           const tree = visibleSidebarTree()
-          if (!tree?.parentElement) {
+          const listArea = tree?.closest('[data-sidebar-list-area]') ?? null
+          const anchor = listArea ?? tree
+          const mount = anchor?.parentElement ?? null
+          if (mount === null) {
             if (current?.isConnected) current.remove()
             current = null
             setHost(null)
             return
           }
-          if (!current || !current.isConnected || current.parentElement !== tree.parentElement) {
+          if (!current || !current.isConnected || current.parentElement !== mount || current.nextElementSibling !== anchor) {
             current?.remove()
             current = document.createElement('div')
-            current.dataset.dshSoulMojitoSidebarHost = ''
-            tree.parentElement.insertBefore(current, tree)
+            // dataset key -> data-dsh-soulmojito-sidebar-host, matching the
+            // stylesheet and the native-tree exclusion selector. The old
+            // dshSoulMojito key produced data-dsh-soul-mojito-sidebar-host and
+            // silently skipped every host rule.
+            current.dataset.dshSoulmojitoSidebarHost = ''
+            mount.insertBefore(current, anchor)
             setHost(current)
           }
         }
@@ -16365,7 +16417,7 @@ window.__ModuleLoader__.load({
           : option.text.length > 260 ? `${option.text.slice(0, 259)}…` : option.text)))))
     }
 
-    function TavernSidebar({ ctx, useSessions, floating, onClose, allowChatImport }) {
+    function TavernSidebar({ ctx, useSessions, floating, onClose, allowChatImport, preview }) {
       const state = useTavernStore()
       const t = useTranslate()
       const currentSession = useCurrentSessionId(useSessions)
@@ -16373,6 +16425,51 @@ window.__ModuleLoader__.load({
       const [expandedGroup, setExpandedGroup] = useState('')
       const [greetingPicker, setGreetingPicker] = useState(null)
       const [error, setError] = useState('')
+      // Single-scroll sidebar: the native sidebar scrollport is the only scroller.
+      // The host mount renders a capped preview per section; "show all" expands the
+      // section in place so the outer scrollport carries the full list. The panel
+      // mount passes no preview and lets the panel body own the scroll instead.
+      const previewEnabled = preview === true
+      const [showAllSections, setShowAllSections] = useState({ tavern: false, workbench: false })
+      const [overflowSections, setOverflowSections] = useState({ tavern: false, workbench: false })
+      const tavernPreviewRef = useRef(null)
+      const workbenchPreviewRef = useRef(null)
+      const tavernOpen = !state.sidebarCollapsed.tavern
+      const workbenchOpen = !state.sidebarCollapsed.workbench
+      useEffect(() => {
+        if (!previewEnabled) return undefined
+        const previews = { tavern: tavernPreviewRef.current, workbench: workbenchPreviewRef.current }
+        const update = () => {
+          setOverflowSections((current) => {
+            let changed = false
+            const next = { ...current }
+            for (const section of ['tavern', 'workbench']) {
+              const node = previews[section]
+              const value = node !== null && node.scrollHeight > node.clientHeight + 1
+              if (next[section] !== value) {
+                next[section] = value
+                changed = true
+              }
+            }
+            return changed ? next : current
+          })
+        }
+        update()
+        const observers = []
+        if (typeof ResizeObserver !== 'undefined') {
+          const observer = new ResizeObserver(update)
+          for (const node of Object.values(previews)) if (node !== null) observer.observe(node)
+          observers.push(observer)
+        }
+        if (typeof MutationObserver !== 'undefined') {
+          const observer = new MutationObserver(update)
+          for (const node of Object.values(previews)) {
+            if (node !== null) observer.observe(node, { childList: true, subtree: true })
+          }
+          observers.push(observer)
+        }
+        return () => { for (const observer of observers) observer.disconnect() }
+      }, [previewEnabled, tavernOpen, workbenchOpen, showAllSections.tavern, showAllSections.workbench])
       const startCharacterChat = (character) => {
         setError('')
         void fetchCharacterCard(character).then((card) => {
@@ -16394,15 +16491,13 @@ window.__ModuleLoader__.load({
         })
       }
       const groups = state.bootstrap.groups || []
-      // 分区折叠（酒馆 / 写卡工作台）：标题本身是折叠钮，chevron 与
-      // dt-character-toggle 同款旋转惯例；折叠只藏内容，标题行常驻。
-      // 两分区内容各自进 .dt-sidebar-scroll 滚动容器（2026-10-16 用户反馈：
-      // 角色卡/会话过多时整块侧栏把宿主会话工作区挤到看不见）——固定高度上限
-      // （min(320px,32vh)）+ overflow-y:auto，宿主会话树永远留得住可视区。
-      const tavernOpen = !state.sidebarCollapsed.tavern
-      const workbenchOpen = !state.sidebarCollapsed.workbench
+      // Section collapse remains the persisted store field; show-all is a
+      // transient preview expansion and resets when the section is collapsed.
       const toggleSidebarSection = (section) => {
         const next = { ...state.sidebarCollapsed, [section]: !state.sidebarCollapsed[section] }
+        if (!next[section]) {
+          setShowAllSections((current) => current[section] ? { ...current, [section]: false } : current)
+        }
         // Toggle writes through the same normalizer as the initial read, so a
         // malformed stored payload is replaced by a complete valid object.
         update({ sidebarCollapsed: writeSidebarCollapsed(next) })
@@ -16415,11 +16510,33 @@ window.__ModuleLoader__.load({
       },
       h('span', { className: 'dt-sidebar-chevron' }, h(IconChevronDownOutline14, { className: open ? 'dt-chevron-open' : '' })),
       h('span', { className: 'dt-sidebar-heading-label' }, icon, h('strong', null, label)))
+      const sectionBody = (section, content) => {
+        if (!previewEnabled) return content
+        const expanded = showAllSections[section] === true
+        const overflowing = overflowSections[section] === true
+        const previewRef = section === 'tavern' ? tavernPreviewRef : workbenchPreviewRef
+        const previewId = `dt-sidebar-preview-${section}`
+        return h(React.Fragment, null,
+          expanded || overflowing
+            ? h('button', {
+              type: 'button',
+              className: 'dt-sidebar-more',
+              'aria-expanded': expanded,
+              'aria-controls': previewId,
+              onClick: () => setShowAllSections((current) => ({ ...current, [section]: !current[section] })),
+            }, t(expanded ? 'nav.showLess' : 'nav.showAll'))
+            : null,
+          h('div', {
+            id: previewId,
+            ref: previewRef,
+            className: `dt-sidebar-preview${expanded ? ' dt-sidebar-preview-expanded' : ''}${!expanded && overflowing ? ' dt-sidebar-preview-more' : ''}`,
+          }, content))
+      }
       return h('section', { className: `dt-sidebar ${floating ? 'dt-sidebar-floating' : ''}`, 'aria-label': t('nav.chats') },
         h('div', { className: 'dt-sidebar-heading' },
           headingToggle(tavernOpen, t('nav.title'), h(IconUserOutline16), 'tavern'),
           floating ? h('button', { type: 'button', title: t('nav.close'), onClick: onClose }, '×') : null),
-        tavernOpen ? h('div', { className: 'dt-sidebar-scroll dt-sidebar-tavern' },
+        tavernOpen ? sectionBody('tavern', h('div', { className: 'dt-sidebar-scroll dt-sidebar-tavern' },
           state.bootstrap.characters.map((character) => {
             const open = expanded === character
             return h('div', { key: character, className: 'dt-character-group' },
@@ -16458,7 +16575,7 @@ window.__ModuleLoader__.load({
                   },
                 }, h(IconPlusOutline16))),
               open ? h(ChatList, { ctx, character: group.name, currentSession, group: true, allowImport: allowChatImport }) : null)
-          })) : null,
+          }))) : null,
         h('div', { className: 'dt-sidebar-heading dt-sidebar-subheading' },
           headingToggle(workbenchOpen, t('nav.workbench'), '✎ ', 'workbench'),
           h('button', {
@@ -16472,8 +16589,8 @@ window.__ModuleLoader__.load({
               })
             },
           }, h(IconPlusOutline16))),
-        workbenchOpen ? h('div', { className: 'dt-sidebar-scroll dt-sidebar-workbench' },
-          h(WorkbenchList, { ctx, useSessions, currentSession })) : null,
+        workbenchOpen ? sectionBody('workbench', h('div', { className: 'dt-sidebar-scroll dt-sidebar-workbench' },
+          h(WorkbenchList, { ctx, useSessions, currentSession }))) : null,
         state.navigationStatus ? h('span', { className: 'dt-sidebar-status' }, state.navigationStatus) : null,
         error ? h('span', { className: 'dt-sidebar-error' }, error) : null,
         greetingPicker ? h(TavernGreetingPicker, {
@@ -22211,6 +22328,56 @@ window.__ModuleLoader__.load({
           result.snapshot ? h('p', null, t('backup.snapshot', { name: String(result.snapshot) })) : null) : null)
     }
 
+    // Section search aliases stay bilingual on purpose: a Chinese UI must be
+    // searchable with English product terms (qq, onebot, prompt) and vice versa.
+    // Aliases cover functions the visible label does not name; ids and group
+    // names are folded in by panelSectionSearchText.
+    const panelSectionAliases = {
+      overview: 'home dashboard start 首页 总览 开始',
+      manual: 'help guide docs onboarding 手册 帮助 文档 新手',
+      characters: 'character card cards role 角色 角色卡',
+      chats: 'chat chats conversation history 聊天 会话 历史',
+      guides: 'guide guides 指引 指南',
+      notes: 'note notes summary author 注记 笔记 总结',
+      novels: 'novel novels writing 小说 写作',
+      groups: 'group groups 群组 群聊',
+      personas: 'persona personas user profile 人设 用户',
+      worlds: 'world worldbook lore info 世界书 世界 设定 词条',
+      quickReplies: 'quick reply replies qr 快速回复 快捷回复',
+      dataBank: 'data bank rag files 数据银行 资料 文件',
+      scripts: 'script scripts 剧本',
+      variables: 'variable variables mvu 变量',
+      games: 'game games 游戏',
+      behavior: 'behavior settings 行为 设置',
+      presets: 'preset presets 预设',
+      im: 'im qq wechat onebot message channel 聊天渠道 消息 渠道 微信',
+      regex: 'regex regexp 正则 脚本',
+      workbench: 'workbench card writing 工作台 写卡',
+      mods: 'mod mods plugin extension 插件 扩展',
+      memory: 'memory embed embedding retrieval vector 记忆 检索 向量',
+      prompts: 'prompt prompts viewer 提示词 查看器',
+      backup: 'backup export import zip 备份 导出 导入',
+      about: 'about version info 关于 版本 信息',
+    }
+
+    function panelSectionQueryTokens(value) {
+      return String(value ?? '').toLowerCase().trim().split(/\s+/).filter((token) => token !== '')
+    }
+
+    function panelSectionSearchText(item, translate) {
+      const group = item.group === undefined
+        ? undefined
+        : panelSectionGroups.find((entry) => entry.id === item.group)
+      const groupText = group === undefined ? '' : `${group.id} ${group.label(translate)}`
+      return `${item.id} ${item.label(translate)} ${groupText} ${panelSectionAliases[item.id] ?? ''}`.toLowerCase()
+    }
+
+    function sectionMatchesPanelQuery(item, tokens, translate) {
+      if (tokens.length === 0) return true
+      const text = panelSectionSearchText(item, translate)
+      return tokens.every((token) => text.includes(token))
+    }
+
     function TavernPanel({ ctx, useSessions }) {
       const state = useTavernStore()
       const t = useTranslate()
@@ -22239,21 +22406,31 @@ window.__ModuleLoader__.load({
         }
         body.scrollTop = scrollMemory.current[section] ?? 0
       }, [section])
-      // Mobile section strip: reveal the active chip when the section changes
-      // outside the strip (overview stat cards, session header entries). The
-      // desktop nav is a fixed-width column, so the overflow guard is a no-op.
+      // Reveal the active section chip when navigation changes outside the nav
+      // itself (overview stat cards, manual jump buttons, session header entries).
+      // Desktop scrolls the vertical section list; mobile centers the horizontal
+      // strip. Both guards make the other branch a no-op.
       useEffect(() => {
         if (!state.panelOpen) return
         const nav = navRef.current
-        if (nav === null || nav.scrollWidth <= nav.clientWidth) return
+        const list = navlistRef.current
+        if (nav === null || list === null) return
         const chip = Array.from(nav.querySelectorAll('[data-dt-section]'))
           .find((button) => button.getAttribute('data-dt-section') === section)
         if (chip === undefined) return
+        if (list.scrollHeight > list.clientHeight + 1) {
+          const listRect = list.getBoundingClientRect()
+          const chipRect = chip.getBoundingClientRect()
+          if (chipRect.top < listRect.top) list.scrollTop -= listRect.top - chipRect.top
+          else if (chipRect.bottom > listRect.bottom) list.scrollTop += chipRect.bottom - listRect.bottom
+          return
+        }
+        if (nav.scrollWidth <= nav.clientWidth + 1) return
         const navRect = nav.getBoundingClientRect()
         const chipRect = chip.getBoundingClientRect()
         const left = nav.scrollLeft + chipRect.left - navRect.left - (navRect.width - chipRect.width) / 2
         nav.scrollLeft = Math.max(0, left)
-      }, [section, state.panelOpen])
+      }, [section, state.panelOpen, filter])
       const stamp = state.bootstrap.version || state.bootstrap.commit
         ? `v${state.bootstrap.version || '?'}${state.bootstrap.commit ? ` (${state.bootstrap.commit})` : ''}`
         : ''
@@ -22261,13 +22438,12 @@ window.__ModuleLoader__.load({
       // 注册），与三元链时代 `: h(PanelOverview)` 的兜底等价。
       const activeSection = panelSections.find((item) => item.id === section) ?? panelSections[0]
       const body = activeSection.component({ ctx, useSessions })
-      // 过滤与分组：匹配按分区显示名（当前 locale）小写包含；组内保持注册顺序，
-      // overview/about 无组——注册表里第一个带组分区之前的无组项置顶（overview），
-      // 其余无组项（about 及未来新增）垫在组清单之后。
-      const query = filter.trim().toLowerCase()
-      const visibleSections = query === ''
+      // Filter by ids, visible labels, group names and bilingual aliases; every
+      // token must match so "qq 渠道" narrows instead of widening the result.
+      const queryTokens = panelSectionQueryTokens(filter)
+      const visibleSections = queryTokens.length === 0
         ? panelSections
-        : panelSections.filter((item) => item.label(t).toLowerCase().includes(query))
+        : panelSections.filter((item) => sectionMatchesPanelQuery(item, queryTokens, t))
       const firstGroupedIndex = panelSections.findIndex((item) => item.group !== undefined)
       const topIds = new Set(panelSections.slice(0, firstGroupedIndex === -1 ? panelSections.length : firstGroupedIndex).map((item) => item.id))
       const topUngrouped = visibleSections.filter((item) => topIds.has(item.id))
@@ -22275,7 +22451,28 @@ window.__ModuleLoader__.load({
       const groupedSections = panelSectionGroups
         .map((group) => ({ group, items: visibleSections.filter((item) => item.group === group.id) }))
         .filter((entry) => entry.items.length > 0)
-      const visibleIds = visibleSections.map((item) => item.id)
+      // Keyboard order must match the rendered order: ungrouped top cells,
+      // then each group in declaration order, then ungrouped bottom cells.
+      const visibleIds = [
+        ...topUngrouped,
+        ...groupedSections.flatMap((entry) => entry.items),
+        ...bottomUngrouped,
+      ].map((item) => item.id)
+      // Mobile jump select: a generic jump menu listing every section in
+      // rendered group order even while a desktop filter is active. The current
+      // section stays in the header title, so the closed select does not repeat it.
+      const sectionOption = (item) => h('option', { key: item.id, value: item.id }, item.label(t))
+      const jumpOptions = [
+        h('option', { key: '__jump', value: '', disabled: true }, t('panel.jump')),
+        ...panelSections.filter((item) => topIds.has(item.id)).map(sectionOption),
+        ...panelSectionGroups.flatMap((group) => {
+          const items = panelSections.filter((item) => item.group === group.id)
+          return items.length === 0
+            ? []
+            : [h('optgroup', { key: group.id, label: group.label(t) }, items.map(sectionOption))]
+        }),
+        ...panelSections.filter((item) => item.group === undefined && !topIds.has(item.id)).map(sectionOption),
+      ]
       const sectionCell = (item) => h('button', {
         key: item.id,
         type: 'button',
@@ -22284,8 +22481,9 @@ window.__ModuleLoader__.load({
         'data-dt-section': item.id,
         onClick: () => update({ panelSection: item.id }),
       }, h(item.icon), h('span', { className: 'dt-panel-navcell-label' }, item.label(t)), h('span', { className: 'dt-panel-navcell-index', 'aria-hidden': 'true' }, String(panelSections.indexOf(item) + 1).padStart(2, '0')))
-      // 键盘导航：↑↓ 在可见分区间移动激活（同步聚焦按钮，屏幕阅读器跟随），
-      // Home/End 跳首尾；原生 Tab 序不受影响。
+      // Keyboard navigation follows the focused cell, not only the active one:
+      // ArrowDown from the search box can focus the first match without opening it,
+      // and Enter opens it. Home/End jump to the ends; native Tab order is untouched.
       const focusSectionButton = (id) => {
         const buttons = navlistRef.current?.querySelectorAll('[data-dt-section]') ?? []
         for (const button of buttons) {
@@ -22299,16 +22497,43 @@ window.__ModuleLoader__.load({
         update({ panelSection: id })
         requestAnimationFrame(() => focusSectionButton(id))
       }
+      const handleSearchKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          if (filter === '') return
+          event.preventDefault()
+          event.stopPropagation()
+          setFilter('')
+          return
+        }
+        if (visibleIds.length === 0) return
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          activateSection(visibleIds[0])
+          return
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          focusSectionButton(event.key === 'ArrowDown' ? visibleIds[0] : visibleIds[visibleIds.length - 1])
+        }
+      }
       const handleNavKeyDown = (event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
         if (visibleIds.length === 0) return
         event.preventDefault()
-        const index = visibleIds.indexOf(section)
+        const focused = event.target?.getAttribute?.('data-dt-section')
+        const current = typeof focused === 'string' && focused !== '' ? focused : section
+        const index = visibleIds.indexOf(current)
+        const last = visibleIds.length - 1
         const next = event.key === 'Home' ? 0
-          : event.key === 'End' ? visibleIds.length - 1
-            : event.key === 'ArrowDown' ? Math.min(index + 1, visibleIds.length - 1)
-              : Math.max(index - 1, 0)
-        if (visibleIds[next] !== undefined && visibleIds[next] !== section) activateSection(visibleIds[next])
+          : event.key === 'End' ? last
+            : event.key === 'ArrowDown' ? (index === -1 ? 0 : Math.min(index + 1, last))
+              : (index === -1 ? last : Math.max(index - 1, 0))
+        if (visibleIds[next] === undefined) return
+        if (visibleIds[next] === section) {
+          focusSectionButton(visibleIds[next])
+          return
+        }
+        activateSection(visibleIds[next])
       }
       return h('div', { className: 'dt-panel' },
         // 导航列分三段（2026-10-21 导航重做）：品牌块与过滤框常驻不滚，只滚
@@ -22328,7 +22553,7 @@ window.__ModuleLoader__.load({
             placeholder: t('panel.searchPlaceholder'),
             'aria-label': t('panel.searchPlaceholder'),
             onChange: (event) => setFilter(event.target.value),
-            onKeyDown: (event) => { if (event.key === 'Escape' && filter !== '') setFilter('') },
+            onKeyDown: handleSearchKeyDown,
           }),
           h('div', { className: 'dt-panel-navlist', ref: navlistRef, onKeyDown: handleNavKeyDown },
             topUngrouped.map(sectionCell),
@@ -22345,6 +22570,16 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dt-panel-heading-index', 'aria-hidden': 'true' }, `${String(panelSections.indexOf(activeSection) + 1).padStart(2, '0')} / ${String(panelSections.length).padStart(2, '0')}`),
               h('h2', null, activeSection.label(t))),
             h('div', { className: 'dt-panel-header-actions' },
+              h('select', {
+                className: 'dt-panel-jump',
+                'aria-label': t('panel.jump'),
+                title: t('panel.jump'),
+                value: '',
+                onChange: (event) => {
+                  const next = event.target.value
+                  if (next !== '') update({ panelSection: next })
+                },
+              }, jumpOptions),
               h('button', {
                 type: 'button',
                 className: 'dt-panel-expand',
@@ -22452,7 +22687,7 @@ window.__ModuleLoader__.load({
         void refreshBootstrap().catch(() => {})
       }, [state.panelOpen])
       return h(React.Fragment, null,
-        host ? createPortal(h(TavernSidebar, { ctx: PanelHost.context, useSessions }), host) : null,
+        host ? createPortal(h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true }), host) : null,
         h(Modal, {
           open: state.panelOpen,
           onClose: closePanel,
@@ -22494,7 +22729,17 @@ window.__ModuleLoader__.load({
          .dt-view{box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;display:flex;flex-direction:column;min-height:100%;padding:8px 16px 28px;color:var(--dsw-alias-label-primary);letter-spacing:0}.dt-empty{min-height:300px;align-items:center;justify-content:center;gap:10px;color:var(--dsw-alias-label-tertiary);text-align:center;font-size:13px}.dt-message-actions button,.dt-header-character button,.dt-sidebar button,.dt-footer-action{color:inherit;background:transparent;border:0;cursor:pointer}.dt-message-actions button:hover,.dt-header-character button:hover,.dt-sidebar button:hover,.dt-footer-action:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-view button:disabled,.dt-composer button:disabled,.dt-sidebar button:disabled{cursor:not-allowed;opacity:.45}.dt-transcript{display:flex;flex-direction:column;gap:22px;padding:22px 4px}.dt-message{display:flex;gap:10px;max-width:88%;min-width:0}.dt-message-user{align-self:flex-end}.dt-message-character{align-self:flex-start}.dt-message-avatar{width:30px;height:30px;object-fit:cover;border-radius:6px;flex:none}.dt-message-body{display:flex;flex-direction:column;gap:4px;min-width:0}.dt-message-user .dt-message-body{align-items:flex-end}.dt-message-name{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}.dt-message-copy{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.65;padding:9px 11px;border-radius:8px;background:var(--dsw-alias-bg-raised,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2)}.dt-reasoning{display:flex;flex-direction:column;gap:3px;max-width:100%;min-width:0}.dt-reasoning-toggle{display:inline-flex;align-items:center;gap:4px;color:var(--dsw-alias-label-tertiary);background:transparent;border:0;cursor:pointer;font-size:11px;line-height:16px;padding:2px 4px;border-radius:5px}.dt-reasoning-toggle:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-reasoning-toggle svg{transition:transform 120ms ease}.dt-reasoning-toggle.dt-reasoning-open svg{transform:rotate(180deg)}.dt-reasoning-body{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;line-height:1.6;color:var(--dsw-alias-label-secondary);padding:8px 10px;border-radius:8px;border:1px dashed var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 4%,var(--dsw-alias-bg-base));max-height:280px;overflow-y:auto}.dt-message-user .dt-message-copy{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,var(--dsw-alias-bg-base))}.dt-message-frontend{width:min(760px,82vw);max-width:100%;overflow:hidden;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base)}.dt-frontend-frame{display:block;width:100%;border:0;background:transparent;transition:height 180ms ease}.dt-frontend-resizable{display:flex;flex-direction:column;width:100%;min-width:0}.dt-frontend-resizable-dragging .dt-frontend-frame{transition:none}.dt-frontend-resize-handle{display:flex;align-items:center;justify-content:center;height:16px;flex:none;cursor:ns-resize;touch-action:none;user-select:none;-webkit-user-select:none;color:var(--dsw-alias-label-tertiary);outline:none}.dt-frontend-resize-handle:focus-visible{border-radius:4px;box-shadow:inset 0 0 0 2px var(--dsw-alias-state-business-primary)}.dt-frontend-resize-grip{display:block;width:40px;height:4px;border-radius:2px;background:currentColor;opacity:.35;transition:opacity 120ms ease}.dt-frontend-resize-handle:hover .dt-frontend-resize-grip,.dt-frontend-resize-handle:focus-visible .dt-frontend-resize-grip{opacity:.75}.dt-frontend-resize-handle[data-manual="true"] .dt-frontend-resize-grip{background:var(--dsw-alias-state-business-primary);opacity:.85}.dt-message-actions{display:flex;align-items:center;gap:4px;min-height:24px;color:var(--dsw-alias-label-tertiary);font-size:11px}.dt-message-actions button{min-width:24px;height:24px;border-radius:5px;display:inline-grid;place-items:center;padding:0 5px}.dt-message-edit{box-sizing:border-box;width:min(620px,70vw);max-width:100%;min-height:100px;resize:vertical;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);padding:9px;font:inherit;line-height:1.55}.dt-transcript-end{height:1px;flex:none}.dt-message-error{max-width:620px;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:16px}.dt-run-error{padding:7px 12px;font-size:12px}
          .dt-composer-wrap{box-sizing:border-box;width:100%;padding:6px var(--dsh-composer-side-clearance,16px) 14px;pointer-events:auto}.dt-composer{box-sizing:border-box;width:min(var(--dsh-composer-card-max-width,780px),100%);margin:0 auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);padding:10px 10px 8px;box-shadow:0 2px 10px rgba(0,0,0,.06)}.dt-composer textarea{box-sizing:border-box;width:100%;min-height:52px;max-height:200px;resize:vertical;border:0;outline:0;color:var(--dsw-alias-label-primary);background:transparent;font:inherit;font-size:14px;line-height:1.5}.dt-composer-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;font-size:11px}.dt-composer-row>span{min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.dt-composer-actions{display:flex;align-items:center;gap:8px;flex:none}.dt-primary-icon{width:30px;height:30px;border:0;border-radius:7px;display:grid;place-items:center;background:var(--dsw-alias-state-business-primary);color:#fff;cursor:pointer}.dt-header-character{min-width:0;display:flex;align-items:center;gap:7px;padding:2px 4px 2px 5px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;font-size:12px}.dt-header-character>img{width:20px;height:20px;border-radius:4px;object-fit:cover;flex:none}.dt-header-character-copy{display:flex;flex-direction:column;min-width:0;max-width:min(520px,55vw);gap:0}.dt-header-character-name{max-width:100%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;line-height:16px}.dt-header-stats{display:block;max-width:100%;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:15px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.dt-header-character>button{width:24px;height:24px;border-radius:5px;display:grid;place-items:center;flex:none}
         .dt-model-select{min-width:0;position:relative}.dt-model-trigger{min-width:0;max-width:220px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:24px;outline:none;align-items:center;gap:4px;padding:0 4px 0 8px;font-size:13px;font-weight:500;line-height:20px;display:flex}.dt-model-trigger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.dt-model-trigger:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-border-l3)}.dt-model-trigger:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}.dt-model-trigger-label{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.dt-model-trigger-effort{color:var(--dsw-alias-label-caption);flex:none}.dt-model-chevron{color:var(--dsw-alias-label-caption);flex:none;transition:transform .12s}.dt-model-chevron-open{transform:rotate(180deg)}.dt-model-menu{z-index:20;border:1px solid var(--dsw-alias-border-inverted);background:var(--dsw-specific-menu);width:min(240px,100vw - 32px);max-height:min(360px,100vh - 96px);box-shadow:var(--dsw-shadow-lv3);color:var(--dsw-alias-label-primary);border-radius:12px;flex-direction:column;padding:4px;display:flex;position:absolute;bottom:calc(100% + 8px);right:0;overflow:hidden}.dt-model-status,.dt-model-empty{color:var(--dsw-alias-label-tertiary);padding:10px;font-size:13px;line-height:20px}.dt-model-error,.dt-model-warning{background:var(--dsw-alias-interactive-bg-hover-danger);color:var(--dsw-alias-state-error-primary);border-radius:8px;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:4px;padding:7px 8px;font-size:12px;line-height:18px;display:flex}.dt-model-warning{background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-warn-label)}.dt-model-retry{color:inherit;font:inherit;cursor:pointer;background:0 0;border:none;flex:none;padding:0;font-weight:600}.dt-model-groups{min-height:0;overflow-y:auto}.dt-model-group+.dt-model-group{margin-top:4px}.dt-model-group-title{z-index:1;background:var(--dsw-specific-menu);color:var(--dsw-alias-label-tertiary);padding:5px 8px 3px;font-size:12px;font-weight:500;line-height:18px;position:sticky;top:0}.dt-model-option{width:100%;min-height:38px;color:inherit;text-align:left;cursor:pointer;background:0 0;border:none;border-radius:10px;outline:none;align-items:center;gap:8px;padding:6px 8px;display:flex}.dt-model-option:hover:not(:disabled),.dt-model-option:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}.dt-model-option:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}.dt-model-option-copy{flex-direction:column;flex:1;min-width:0;display:flex}.dt-model-name{color:inherit;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500;line-height:20px;overflow:hidden}.dt-model-description{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:18px;overflow:hidden}.dt-model-check{color:var(--dsw-alias-label-primary);flex:0 0 18px;place-items:center;display:grid}.dt-model-cell{width:100%;height:40px;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;background:0 0;border:none;border-radius:10px;align-items:center;gap:8px;padding:0 10px;font-size:14px;line-height:22px;display:flex}.dt-model-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-model-cell-label{text-overflow:ellipsis;white-space:nowrap;flex:auto;min-width:0;overflow:hidden}.dt-model-cell-value{text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--dsw-alias-label-tertiary);flex:0 auto;overflow:hidden}.dt-model-cell-chevron{color:var(--dsw-alias-label-tertiary);flex:none}
-        [data-dsh-soulmojito-sidebar-host]{flex:none;margin:0 0 6px;padding-right:var(--dsh-session-list-edge-inset,8px)}.dt-sidebar{box-sizing:border-box;color:var(--dsw-alias-label-primary);font-family:var(--ds-font-family,Inter,system-ui,sans-serif);letter-spacing:0}.dt-sidebar-scroll{display:flex;flex-direction:column;min-height:0;max-height:min(320px,32vh);overflow-y:auto;overflow-x:hidden}.dt-sidebar-heading{display:flex;align-items:center;justify-content:space-between;height:30px;padding:0 5px;color:var(--dsw-alias-label-secondary)}.dt-sidebar-heading>span{display:flex;align-items:center;gap:6px;font-size:12px}.dt-sidebar-heading>button{width:26px;height:26px;border-radius:6px}.dt-character-group{margin-top:2px}.dt-character-row{display:flex;align-items:center;gap:2px}.dt-character-toggle{height:32px;min-width:0;flex:1;display:flex;align-items:center;gap:5px;border-radius:6px;padding:0 5px;text-align:left}.dt-character-toggle svg{transform:rotate(-90deg);transition:transform .15s}.dt-character-toggle svg.dt-chevron-open{transform:rotate(0)}.dt-character-toggle img{width:22px;height:22px;border-radius:5px;object-fit:cover}.dt-character-toggle span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.dt-character-row>button:last-child{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;flex:none}.dt-sidebar-chats{display:flex;flex-direction:column;margin:1px 0 4px 28px}.dt-sidebar-chat-row{position:relative;height:28px;border-radius:6px;display:flex;align-items:center;color:var(--dsw-alias-label-secondary)}.dt-sidebar-chat-row:hover,.dt-sidebar-chat-row:focus-within{background:var(--dsw-alias-interactive-bg-hover)}.dt-sidebar-chat-open{height:28px;min-width:0;flex:1 1 auto;text-align:left;padding:0 7px;color:inherit;font-size:12px}.dt-sidebar-chat-open span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dt-sidebar-chat-actions{position:absolute;z-index:1;top:1px;bottom:1px;right:2px;display:flex;align-items:center;padding:0 2px;border:1px solid var(--dsw-alias-border-l2,#3a3b42);border-radius:6px;background-color:#151517;background-image:linear-gradient(var(--dsw-alias-bg-base,#151517),var(--dsw-alias-bg-base,#151517));color:var(--dsw-alias-label-primary,#f9fafb);box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:0;pointer-events:none}.dt-sidebar-chat-actions>button{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:5px}.dt-sidebar-chat-row:hover>.dt-sidebar-chat-actions,.dt-sidebar-chat-row:focus-within>.dt-sidebar-chat-actions{opacity:1;pointer-events:auto}.dt-sidebar-chat-row.dt-sidebar-chat-active{color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-interactive-bg-hover)}@media(hover:none){.dt-sidebar-chat-row{flex-wrap:wrap;height:auto;padding:2px 0}.dt-sidebar-chat-open{flex:1 1 100%}.dt-sidebar-chat-actions{position:static;right:auto;margin-left:auto;padding-left:0;border:0;background:none;color:inherit;box-shadow:none;opacity:1;pointer-events:auto}.dt-sidebar-chat-actions>button{width:30px;height:30px}}.dt-sidebar-status,.dt-sidebar-error{padding:4px 7px;font-size:11px;line-height:16px}.dt-footer-action{box-sizing:border-box;cursor:pointer;color:var(--dsw-alias-label-primary);background:transparent;border:none;font-family:inherit;display:flex;align-items:center;overflow:hidden}.dt-footer-action-wide{width:calc(100% + 8px);height:34px;flex:none;justify-content:flex-start;gap:8px;margin:4px -4px;padding:6px 2px 6px 10px;border-radius:12px;font-size:14px;line-height:22px}.dt-footer-action-wide:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-footer-action-rail{width:36px;height:36px;flex:none;justify-content:center;gap:0;margin:8px 0 10px;padding:0;border-radius:50%}.dt-footer-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:22px}.dt-sidebar-heading-toggle{min-width:0;flex:1;width:auto;height:26px;display:flex;align-items:center;gap:6px;border-radius:6px;padding:0 5px;text-align:left;font-size:12px}.dt-sidebar-heading>button.dt-sidebar-heading-toggle{width:auto}.dt-sidebar-chevron{display:flex;align-items:center;flex:none}.dt-sidebar-chevron svg{transform:rotate(-90deg);transition:transform .15s}.dt-sidebar-chevron svg.dt-chevron-open{transform:rotate(0)}.dt-sidebar-heading-label{display:flex;align-items:center;gap:6px;min-width:0}.dt-sidebar-heading-label strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        [data-dsh-soulmojito-sidebar-host]{flex:none;margin:0 0 6px;padding-right:var(--dsh-session-list-edge-inset,8px)}.dt-sidebar{box-sizing:border-box;color:var(--dsw-alias-label-primary);font-family:var(--ds-font-family,Inter,system-ui,sans-serif);letter-spacing:0}.dt-sidebar-scroll{display:flex;flex-direction:column;min-height:0;max-height:min(320px,32vh);overflow-y:auto;overflow-x:hidden}
+        [data-dsh-soulmojito-sidebar-host] .dt-sidebar-scroll{max-height:none;overflow:visible}
+        .dt-panel-body .dt-sidebar-scroll{max-height:none;overflow:visible}
+        [data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview{max-height:min(320px,32vh);overflow:hidden;position:relative}
+        [data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview-expanded{max-height:none;overflow:visible}
+        .dt-sidebar-preview-more{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent)}
+        .dt-sidebar-more{display:flex;align-items:center;justify-content:center;width:100%;min-height:24px;padding:2px 6px;border:0;border-radius:6px;color:var(--dsw-alias-label-tertiary);background:transparent;font:inherit;font-size:11px;line-height:16px;cursor:pointer}
+        .dt-sidebar-more:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+        .dt-sidebar-more:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--dsw-alias-state-business-primary)}
+        div:has(> [data-dsh-soulmojito-sidebar-host]) > [data-sidebar-list-area]{flex:none!important;height:auto!important}
+        .dt-sidebar-heading{display:flex;align-items:center;justify-content:space-between;height:30px;padding:0 5px;color:var(--dsw-alias-label-secondary)}.dt-sidebar-heading>span{display:flex;align-items:center;gap:6px;font-size:12px}.dt-sidebar-heading>button{width:26px;height:26px;border-radius:6px}.dt-character-group{margin-top:2px}.dt-character-row{display:flex;align-items:center;gap:2px}.dt-character-toggle{height:32px;min-width:0;flex:1;display:flex;align-items:center;gap:5px;border-radius:6px;padding:0 5px;text-align:left}.dt-character-toggle svg{transform:rotate(-90deg);transition:transform .15s}.dt-character-toggle svg.dt-chevron-open{transform:rotate(0)}.dt-character-toggle img{width:22px;height:22px;border-radius:5px;object-fit:cover}.dt-character-toggle span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.dt-character-row>button:last-child{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;flex:none}.dt-sidebar-chats{display:flex;flex-direction:column;margin:1px 0 4px 28px}.dt-sidebar-chat-row{position:relative;height:28px;border-radius:6px;display:flex;align-items:center;color:var(--dsw-alias-label-secondary)}.dt-sidebar-chat-row:hover,.dt-sidebar-chat-row:focus-within{background:var(--dsw-alias-interactive-bg-hover)}.dt-sidebar-chat-open{height:28px;min-width:0;flex:1 1 auto;text-align:left;padding:0 7px;color:inherit;font-size:12px}.dt-sidebar-chat-open span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dt-sidebar-chat-actions{position:absolute;z-index:1;top:1px;bottom:1px;right:2px;display:flex;align-items:center;padding:0 2px;border:1px solid var(--dsw-alias-border-l2,#3a3b42);border-radius:6px;background-color:#151517;background-image:linear-gradient(var(--dsw-alias-bg-base,#151517),var(--dsw-alias-bg-base,#151517));color:var(--dsw-alias-label-primary,#f9fafb);box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:0;pointer-events:none}.dt-sidebar-chat-actions>button{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:5px}.dt-sidebar-chat-row:hover>.dt-sidebar-chat-actions,.dt-sidebar-chat-row:focus-within>.dt-sidebar-chat-actions{opacity:1;pointer-events:auto}.dt-sidebar-chat-row.dt-sidebar-chat-active{color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-interactive-bg-hover)}@media(hover:none){.dt-sidebar-chat-row{flex-wrap:wrap;height:auto;padding:2px 0}.dt-sidebar-chat-open{flex:1 1 100%}.dt-sidebar-chat-actions{position:static;right:auto;margin-left:auto;padding-left:0;border:0;background:none;color:inherit;box-shadow:none;opacity:1;pointer-events:auto}.dt-sidebar-chat-actions>button{width:30px;height:30px}}.dt-sidebar-status,.dt-sidebar-error{padding:4px 7px;font-size:11px;line-height:16px}.dt-footer-action{box-sizing:border-box;cursor:pointer;color:var(--dsw-alias-label-primary);background:transparent;border:none;font-family:inherit;display:flex;align-items:center;overflow:hidden}.dt-footer-action-wide{width:calc(100% + 8px);height:34px;flex:none;justify-content:flex-start;gap:8px;margin:4px -4px;padding:6px 2px 6px 10px;border-radius:12px;font-size:14px;line-height:22px}.dt-footer-action-wide:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-footer-action-rail{width:36px;height:36px;flex:none;justify-content:center;gap:0;margin:8px 0 10px;padding:0;border-radius:50%}.dt-footer-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:22px}.dt-sidebar-heading-toggle{min-width:0;flex:1;width:auto;height:26px;display:flex;align-items:center;gap:6px;border-radius:6px;padding:0 5px;text-align:left;font-size:12px}.dt-sidebar-heading>button.dt-sidebar-heading-toggle{width:auto}.dt-sidebar-chevron{display:flex;align-items:center;flex:none}.dt-sidebar-chevron svg{transform:rotate(-90deg);transition:transform .15s}.dt-sidebar-chevron svg.dt-chevron-open{transform:rotate(0)}.dt-sidebar-heading-label{display:flex;align-items:center;gap:6px;min-width:0}.dt-sidebar-heading-label strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
          @media(max-width:700px){[role="dialog"]:has(.dt-settings){flex-direction:column}[role="dialog"]:has(.dt-settings)>nav{box-sizing:border-box;width:100%;height:auto;max-height:190px;flex:none;overflow-y:auto;border-right:0;border-bottom:1px solid var(--dsw-alias-border-l2)}[role="dialog"]:has(.dt-settings)>nav>:last-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));height:auto}[role="dialog"]:has(.dt-settings)>nav>:last-child>button{width:100%;min-width:0}[role="dialog"]:has(.dt-settings)>:not(nav){width:100%;min-width:0;flex:1}.dt-settings-heading{padding:16px}.dt-settings-band{padding:16px}.dt-settings-grid,.dt-check-grid{grid-template-columns:1fr}.dt-view{padding-inline:10px}.dt-transcript-end{height:132px}.dt-message{max-width:94%}.dt-header-character-copy{max-width:min(340px,52vw)}.dt-header-stats{max-width:100%}.dt-composer-wrap{padding-inline:8px}.dt-model-trigger{max-width:140px}.dt-message-edit{width:78vw}}
         .dt-persona-list{display:flex;flex-direction:column;gap:6px}.dt-persona-row{display:flex;align-items:center;gap:10px;padding:7px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;transition:background .12s}.dt-persona-row:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-persona-avatar{width:36px;height:36px;border-radius:7px;object-fit:cover;flex:none}.dt-persona-copy{display:flex;flex-direction:column;min-width:0;flex:1;gap:1px}.dt-persona-copy strong{font-size:14px;line-height:20px}.dt-persona-copy span{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dt-persona-actions{display:flex;gap:2px;flex:none}.dt-persona-actions button{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:inherit;background:transparent;border:0;cursor:pointer}.dt-persona-actions button:hover{background:var(--dsw-alias-interactive-bg-hover)}
         .dt-group-create{display:flex;flex-direction:column;gap:8px;margin:10px 0;padding:10px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px}.dt-group-list{display:flex;flex-direction:column;gap:12px}.dt-group-manage{display:flex;flex-direction:column;gap:6px}.dt-group-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.dt-group-title>span{color:var(--dsw-alias-label-tertiary);font-size:12px}.dt-group-title select{height:30px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;color:inherit;background:var(--dsw-alias-bg-base);padding:0 6px}.dt-group-title>button{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:inherit;background:transparent;border:0;cursor:pointer}.dt-group-members{display:flex;flex-wrap:wrap;gap:6px}
@@ -22561,6 +22806,7 @@ window.__ModuleLoader__.load({
         .dt-panel-search-empty{margin:8px 9px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
         .dt-panel-navcell:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--dsw-alias-state-business-primary)}
         .dt-panel-header-actions{display:flex;align-items:center;gap:4px;flex:none}
+        .dt-panel-jump{display:none}
         .dt-panel-expand{width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:6px;color:var(--dsw-alias-label-secondary);background:transparent;cursor:pointer}
         .dt-panel-expand:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
         .dt-panel-modal-full{width:calc(100vw - 24px)!important;height:calc(100vh - 24px)!important}
@@ -23067,6 +23313,8 @@ window.__ModuleLoader__.load({
         .dt-panel-body>*:nth-child(5){animation-delay:.12s}
         /* 移动端横条：图纸序号与签条退场（独立断点后置于锁定行，不触碰契约行）。 */
         @media(max-width:700px){.dt-panel-navcell-index{display:none}.dt-panel-navcell::before{display:none}.dt-panel-heading-index{display:none}.dt-panel-group{margin-top:0;padding-top:0;border-top:0}.dt-kv-row{grid-template-columns:1fr 1fr 28px}}
+        /* Mobile jump directory: the 25-section strip cannot reach far sections quickly. */
+        @media(max-width:700px){.dt-panel-jump{display:block;box-sizing:border-box;max-width:148px;height:30px;padding:0 24px 0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font:inherit;font-size:12px;line-height:18px}.dt-panel-jump:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 25%,transparent)}.dt-panel-heading{flex:1}.dt-panel-header h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
         @media(prefers-reduced-motion:reduce){.dt-panel-body>*,.dt-stat,.dt-panel-navcell,.dt-panel-navcell::before{animation:none!important;transition:none!important}}
         /* 变量键值对（2026-10-23 用户反馈「都挤一块了」）：键/值输入走等宽字体，
            键列加宽到 220px，操作按钮行与清单之间留 12px 呼吸位，行间 8px。 */

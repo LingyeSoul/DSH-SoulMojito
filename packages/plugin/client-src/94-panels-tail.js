@@ -276,6 +276,56 @@
           result.snapshot ? h('p', null, t('backup.snapshot', { name: String(result.snapshot) })) : null) : null)
     }
 
+    // Section search aliases stay bilingual on purpose: a Chinese UI must be
+    // searchable with English product terms (qq, onebot, prompt) and vice versa.
+    // Aliases cover functions the visible label does not name; ids and group
+    // names are folded in by panelSectionSearchText.
+    const panelSectionAliases = {
+      overview: 'home dashboard start 首页 总览 开始',
+      manual: 'help guide docs onboarding 手册 帮助 文档 新手',
+      characters: 'character card cards role 角色 角色卡',
+      chats: 'chat chats conversation history 聊天 会话 历史',
+      guides: 'guide guides 指引 指南',
+      notes: 'note notes summary author 注记 笔记 总结',
+      novels: 'novel novels writing 小说 写作',
+      groups: 'group groups 群组 群聊',
+      personas: 'persona personas user profile 人设 用户',
+      worlds: 'world worldbook lore info 世界书 世界 设定 词条',
+      quickReplies: 'quick reply replies qr 快速回复 快捷回复',
+      dataBank: 'data bank rag files 数据银行 资料 文件',
+      scripts: 'script scripts 剧本',
+      variables: 'variable variables mvu 变量',
+      games: 'game games 游戏',
+      behavior: 'behavior settings 行为 设置',
+      presets: 'preset presets 预设',
+      im: 'im qq wechat onebot message channel 聊天渠道 消息 渠道 微信',
+      regex: 'regex regexp 正则 脚本',
+      workbench: 'workbench card writing 工作台 写卡',
+      mods: 'mod mods plugin extension 插件 扩展',
+      memory: 'memory embed embedding retrieval vector 记忆 检索 向量',
+      prompts: 'prompt prompts viewer 提示词 查看器',
+      backup: 'backup export import zip 备份 导出 导入',
+      about: 'about version info 关于 版本 信息',
+    }
+
+    function panelSectionQueryTokens(value) {
+      return String(value ?? '').toLowerCase().trim().split(/\s+/).filter((token) => token !== '')
+    }
+
+    function panelSectionSearchText(item, translate) {
+      const group = item.group === undefined
+        ? undefined
+        : panelSectionGroups.find((entry) => entry.id === item.group)
+      const groupText = group === undefined ? '' : `${group.id} ${group.label(translate)}`
+      return `${item.id} ${item.label(translate)} ${groupText} ${panelSectionAliases[item.id] ?? ''}`.toLowerCase()
+    }
+
+    function sectionMatchesPanelQuery(item, tokens, translate) {
+      if (tokens.length === 0) return true
+      const text = panelSectionSearchText(item, translate)
+      return tokens.every((token) => text.includes(token))
+    }
+
     function TavernPanel({ ctx, useSessions }) {
       const state = useTavernStore()
       const t = useTranslate()
@@ -304,21 +354,31 @@
         }
         body.scrollTop = scrollMemory.current[section] ?? 0
       }, [section])
-      // Mobile section strip: reveal the active chip when the section changes
-      // outside the strip (overview stat cards, session header entries). The
-      // desktop nav is a fixed-width column, so the overflow guard is a no-op.
+      // Reveal the active section chip when navigation changes outside the nav
+      // itself (overview stat cards, manual jump buttons, session header entries).
+      // Desktop scrolls the vertical section list; mobile centers the horizontal
+      // strip. Both guards make the other branch a no-op.
       useEffect(() => {
         if (!state.panelOpen) return
         const nav = navRef.current
-        if (nav === null || nav.scrollWidth <= nav.clientWidth) return
+        const list = navlistRef.current
+        if (nav === null || list === null) return
         const chip = Array.from(nav.querySelectorAll('[data-dt-section]'))
           .find((button) => button.getAttribute('data-dt-section') === section)
         if (chip === undefined) return
+        if (list.scrollHeight > list.clientHeight + 1) {
+          const listRect = list.getBoundingClientRect()
+          const chipRect = chip.getBoundingClientRect()
+          if (chipRect.top < listRect.top) list.scrollTop -= listRect.top - chipRect.top
+          else if (chipRect.bottom > listRect.bottom) list.scrollTop += chipRect.bottom - listRect.bottom
+          return
+        }
+        if (nav.scrollWidth <= nav.clientWidth + 1) return
         const navRect = nav.getBoundingClientRect()
         const chipRect = chip.getBoundingClientRect()
         const left = nav.scrollLeft + chipRect.left - navRect.left - (navRect.width - chipRect.width) / 2
         nav.scrollLeft = Math.max(0, left)
-      }, [section, state.panelOpen])
+      }, [section, state.panelOpen, filter])
       const stamp = state.bootstrap.version || state.bootstrap.commit
         ? `v${state.bootstrap.version || '?'}${state.bootstrap.commit ? ` (${state.bootstrap.commit})` : ''}`
         : ''
@@ -326,13 +386,12 @@
       // 注册），与三元链时代 `: h(PanelOverview)` 的兜底等价。
       const activeSection = panelSections.find((item) => item.id === section) ?? panelSections[0]
       const body = activeSection.component({ ctx, useSessions })
-      // 过滤与分组：匹配按分区显示名（当前 locale）小写包含；组内保持注册顺序，
-      // overview/about 无组——注册表里第一个带组分区之前的无组项置顶（overview），
-      // 其余无组项（about 及未来新增）垫在组清单之后。
-      const query = filter.trim().toLowerCase()
-      const visibleSections = query === ''
+      // Filter by ids, visible labels, group names and bilingual aliases; every
+      // token must match so "qq 渠道" narrows instead of widening the result.
+      const queryTokens = panelSectionQueryTokens(filter)
+      const visibleSections = queryTokens.length === 0
         ? panelSections
-        : panelSections.filter((item) => item.label(t).toLowerCase().includes(query))
+        : panelSections.filter((item) => sectionMatchesPanelQuery(item, queryTokens, t))
       const firstGroupedIndex = panelSections.findIndex((item) => item.group !== undefined)
       const topIds = new Set(panelSections.slice(0, firstGroupedIndex === -1 ? panelSections.length : firstGroupedIndex).map((item) => item.id))
       const topUngrouped = visibleSections.filter((item) => topIds.has(item.id))
@@ -340,7 +399,28 @@
       const groupedSections = panelSectionGroups
         .map((group) => ({ group, items: visibleSections.filter((item) => item.group === group.id) }))
         .filter((entry) => entry.items.length > 0)
-      const visibleIds = visibleSections.map((item) => item.id)
+      // Keyboard order must match the rendered order: ungrouped top cells,
+      // then each group in declaration order, then ungrouped bottom cells.
+      const visibleIds = [
+        ...topUngrouped,
+        ...groupedSections.flatMap((entry) => entry.items),
+        ...bottomUngrouped,
+      ].map((item) => item.id)
+      // Mobile jump select: a generic jump menu listing every section in
+      // rendered group order even while a desktop filter is active. The current
+      // section stays in the header title, so the closed select does not repeat it.
+      const sectionOption = (item) => h('option', { key: item.id, value: item.id }, item.label(t))
+      const jumpOptions = [
+        h('option', { key: '__jump', value: '', disabled: true }, t('panel.jump')),
+        ...panelSections.filter((item) => topIds.has(item.id)).map(sectionOption),
+        ...panelSectionGroups.flatMap((group) => {
+          const items = panelSections.filter((item) => item.group === group.id)
+          return items.length === 0
+            ? []
+            : [h('optgroup', { key: group.id, label: group.label(t) }, items.map(sectionOption))]
+        }),
+        ...panelSections.filter((item) => item.group === undefined && !topIds.has(item.id)).map(sectionOption),
+      ]
       const sectionCell = (item) => h('button', {
         key: item.id,
         type: 'button',
@@ -349,8 +429,9 @@
         'data-dt-section': item.id,
         onClick: () => update({ panelSection: item.id }),
       }, h(item.icon), h('span', { className: 'dt-panel-navcell-label' }, item.label(t)), h('span', { className: 'dt-panel-navcell-index', 'aria-hidden': 'true' }, String(panelSections.indexOf(item) + 1).padStart(2, '0')))
-      // 键盘导航：↑↓ 在可见分区间移动激活（同步聚焦按钮，屏幕阅读器跟随），
-      // Home/End 跳首尾；原生 Tab 序不受影响。
+      // Keyboard navigation follows the focused cell, not only the active one:
+      // ArrowDown from the search box can focus the first match without opening it,
+      // and Enter opens it. Home/End jump to the ends; native Tab order is untouched.
       const focusSectionButton = (id) => {
         const buttons = navlistRef.current?.querySelectorAll('[data-dt-section]') ?? []
         for (const button of buttons) {
@@ -364,16 +445,43 @@
         update({ panelSection: id })
         requestAnimationFrame(() => focusSectionButton(id))
       }
+      const handleSearchKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          if (filter === '') return
+          event.preventDefault()
+          event.stopPropagation()
+          setFilter('')
+          return
+        }
+        if (visibleIds.length === 0) return
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          activateSection(visibleIds[0])
+          return
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          focusSectionButton(event.key === 'ArrowDown' ? visibleIds[0] : visibleIds[visibleIds.length - 1])
+        }
+      }
       const handleNavKeyDown = (event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
         if (visibleIds.length === 0) return
         event.preventDefault()
-        const index = visibleIds.indexOf(section)
+        const focused = event.target?.getAttribute?.('data-dt-section')
+        const current = typeof focused === 'string' && focused !== '' ? focused : section
+        const index = visibleIds.indexOf(current)
+        const last = visibleIds.length - 1
         const next = event.key === 'Home' ? 0
-          : event.key === 'End' ? visibleIds.length - 1
-            : event.key === 'ArrowDown' ? Math.min(index + 1, visibleIds.length - 1)
-              : Math.max(index - 1, 0)
-        if (visibleIds[next] !== undefined && visibleIds[next] !== section) activateSection(visibleIds[next])
+          : event.key === 'End' ? last
+            : event.key === 'ArrowDown' ? (index === -1 ? 0 : Math.min(index + 1, last))
+              : (index === -1 ? last : Math.max(index - 1, 0))
+        if (visibleIds[next] === undefined) return
+        if (visibleIds[next] === section) {
+          focusSectionButton(visibleIds[next])
+          return
+        }
+        activateSection(visibleIds[next])
       }
       return h('div', { className: 'dt-panel' },
         // 导航列分三段（2026-10-21 导航重做）：品牌块与过滤框常驻不滚，只滚
@@ -393,7 +501,7 @@
             placeholder: t('panel.searchPlaceholder'),
             'aria-label': t('panel.searchPlaceholder'),
             onChange: (event) => setFilter(event.target.value),
-            onKeyDown: (event) => { if (event.key === 'Escape' && filter !== '') setFilter('') },
+            onKeyDown: handleSearchKeyDown,
           }),
           h('div', { className: 'dt-panel-navlist', ref: navlistRef, onKeyDown: handleNavKeyDown },
             topUngrouped.map(sectionCell),
@@ -410,6 +518,16 @@
               h('span', { className: 'dt-panel-heading-index', 'aria-hidden': 'true' }, `${String(panelSections.indexOf(activeSection) + 1).padStart(2, '0')} / ${String(panelSections.length).padStart(2, '0')}`),
               h('h2', null, activeSection.label(t))),
             h('div', { className: 'dt-panel-header-actions' },
+              h('select', {
+                className: 'dt-panel-jump',
+                'aria-label': t('panel.jump'),
+                title: t('panel.jump'),
+                value: '',
+                onChange: (event) => {
+                  const next = event.target.value
+                  if (next !== '') update({ panelSection: next })
+                },
+              }, jumpOptions),
               h('button', {
                 type: 'button',
                 className: 'dt-panel-expand',
@@ -517,7 +635,7 @@
         void refreshBootstrap().catch(() => {})
       }, [state.panelOpen])
       return h(React.Fragment, null,
-        host ? createPortal(h(TavernSidebar, { ctx: PanelHost.context, useSessions }), host) : null,
+        host ? createPortal(h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true }), host) : null,
         h(Modal, {
           open: state.panelOpen,
           onClose: closePanel,

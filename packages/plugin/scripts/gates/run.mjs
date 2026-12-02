@@ -933,6 +933,14 @@ function checkFrontendRuntimeText(text) {
     "className: 'dt-sidebar-scroll dt-sidebar-tavern'",
     "className: 'dt-sidebar-scroll dt-sidebar-workbench'",
     '.dt-sidebar-scroll{display:flex;flex-direction:column;min-height:0;max-height:min(320px,32vh);overflow-y:auto;overflow-x:hidden}',
+    // Single-scroll sidebar (2026-12-02): the host must override the inner scroll,
+    // the native list must size to content, and the host must mount a preview.
+    // The dataset marker pins the attribute spelling that the CSS/filter expects.
+    '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-scroll{max-height:none;overflow:visible}',
+    '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview{max-height:min(320px,32vh);overflow:hidden;position:relative}',
+    'div:has(> [data-dsh-soulmojito-sidebar-host]) > [data-sidebar-list-area]{flex:none!important;height:auto!important}',
+    "current.dataset.dshSoulmojitoSidebarHost = ''",
+    'h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true })',
     // 折叠态记忆（2026-11-13）：存 key、默认值、store 初值读取与 toggle 写入
     // 四段缺一不可——只读不写等于不记忆，只写不读等于每次重载回到默认。
     "const SIDEBAR_COLLAPSED_STORAGE_KEY = 'dsh-soulmojito:sidebar-collapsed'",
@@ -3029,6 +3037,11 @@ const gates = [
         "className: 'dt-sidebar-scroll dt-sidebar-tavern'",
         "className: 'dt-sidebar-scroll dt-sidebar-workbench'",
         '.dt-sidebar-scroll{display:flex;flex-direction:column;min-height:0;max-height:min(320px,32vh);overflow-y:auto;overflow-x:hidden}',
+        '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-scroll{max-height:none;overflow:visible}',
+        '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview{max-height:min(320px,32vh);overflow:hidden;position:relative}',
+        'div:has(> [data-dsh-soulmojito-sidebar-host]) > [data-sidebar-list-area]{flex:none!important;height:auto!important}',
+        "current.dataset.dshSoulmojitoSidebarHost = ''",
+        'h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true })',
         "const SIDEBAR_COLLAPSED_STORAGE_KEY = 'dsh-soulmojito:sidebar-collapsed'",
         'const SIDEBAR_COLLAPSED_DEFAULT = { tavern: false, workbench: true }',
         'sidebarCollapsed: readSidebarCollapsed(),',
@@ -3130,6 +3143,14 @@ const gates = [
       const badSidebarTavernScroll = good.replace("className: 'dt-sidebar-scroll dt-sidebar-tavern'", "className: 'dt-sidebar-tavern-gone'")
       const badSidebarWorkbenchScroll = good.replace("className: 'dt-sidebar-scroll dt-sidebar-workbench'", "className: 'dt-sidebar-workbench-gone'")
       const badSidebarScrollRule = good.replace('.dt-sidebar-scroll{display:flex;flex-direction:column;min-height:0;max-height:min(320px,32vh);overflow-y:auto;overflow-x:hidden}', '.dt-sidebar-scroll{display:flex;flex-direction:column;overflow:visible}')
+      // Single-scroll sidebar (2026-12-02) negative samples: reverting any of the
+      // host override, the preview cap, the native content-height rule, the
+      // attribute spelling or the host preview wiring must turn red.
+      const badSidebarHostOverride = good.replace('[data-dsh-soulmojito-sidebar-host] .dt-sidebar-scroll{max-height:none;overflow:visible}', '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-scroll{max-height:min(320px,32vh);overflow-y:auto}')
+      const badSidebarPreviewRule = good.replace('[data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview{max-height:min(320px,32vh);overflow:hidden;position:relative}', '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview{max-height:none;overflow:visible}')
+      const badSidebarListAreaRule = good.replace('div:has(> [data-dsh-soulmojito-sidebar-host]) > [data-sidebar-list-area]{flex:none!important;height:auto!important}', 'div:has(> [data-dsh-soulmojito-sidebar-host]) > [data-sidebar-list-area]{flex:1!important}')
+      const badSidebarHostKey = good.replace("current.dataset.dshSoulmojitoSidebarHost = ''", "current.dataset.dshSoulMojitoSidebarHost = ''")
+      const badSidebarPreviewMount = good.replace('h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true })', 'h(TavernSidebar, { ctx: PanelHost.context, useSessions })')
       // 折叠态记忆（2026-11-13）负样本：store 初值退回硬编码、存储 key 改名、
       // toggle 绕过持久化写入或默认值翻成展开，各自必须翻红。替换文本逐一
       // 核对不含原 marker 的子串。
@@ -3202,6 +3223,11 @@ const gates = [
         && checkFrontendRuntimeText(badSidebarTavernScroll).length > 0
         && checkFrontendRuntimeText(badSidebarWorkbenchScroll).length > 0
         && checkFrontendRuntimeText(badSidebarScrollRule).length > 0
+        && checkFrontendRuntimeText(badSidebarHostOverride).length > 0
+        && checkFrontendRuntimeText(badSidebarPreviewRule).length > 0
+        && checkFrontendRuntimeText(badSidebarListAreaRule).length > 0
+        && checkFrontendRuntimeText(badSidebarHostKey).length > 0
+        && checkFrontendRuntimeText(badSidebarPreviewMount).length > 0
         && checkFrontendRuntimeText(badSidebarWorkbenchDefault).length > 0
         && checkFrontendRuntimeText(badSidebarStoredSeed).length > 0
         && checkFrontendRuntimeText(badSidebarStorageKey).length > 0

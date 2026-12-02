@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/main.js'), 'utf8')
@@ -29,6 +30,14 @@ const BEHAVIOR_I18N_KEYS = [
   'settings.imNativeAgentModeHint',
   'settings.cardWorkbenchNativeAgentMode',
   'settings.cardWorkbenchNativeAgentModeHint',
+  'settings.contextManagedUnavailable',
+  'settings.capability.preset',
+  'settings.capability.scopedPrompt',
+  'settings.capability.tools',
+  'settings.capability.durableEvents',
+  'settings.capability.agentContext',
+  'settings.capability.projectionAwareCompaction',
+  'settings.capabilityUnknown',
 ]
 
 describe('behavior settings section (main.js source check)', () => {
@@ -99,6 +108,38 @@ describe('behavior settings section (main.js source check)', () => {
     expect(source.includes("run(patchState({ worldFollowsCharacter: event.target.checked }))")).toBe(false)
     expect(source.includes('className: \'dt-frontend-resources\'')).toBe(false)
     expect(source.includes('dt-architecture-settings')).toBe(false)
+  })
+
+  it('localizes static capability reasons and keeps dynamic details verbatim', () => {
+    const start = source.indexOf('const CAPABILITY_REASON_KEYS = {')
+    const end = source.indexOf('function ActiveSetupBand(', start)
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(end).toBeGreaterThan(start)
+    const context = vm.createContext({})
+    vm.runInContext(`${source.slice(start, end)}\nglobalThis.__capabilityReasonText = capabilityReasonText`, context, { filename: 'capability-reason.js' })
+    const capabilityReasonText = vm.runInContext('globalThis.__capabilityReasonText', context) as (
+      capability: Record<string, unknown>,
+      translate: (key: string) => string,
+    ) => string
+    const translate = (key: string) => `T:${key}`
+    expect(capabilityReasonText({
+      missing: ['agent/context', 'projection-aware-compaction'],
+      reasons: ['host seam missing', 'host cannot measure'],
+      details: [],
+    }, translate)).toBe('T:settings.capability.agentContext T:settings.capability.projectionAwareCompaction')
+    expect(capabilityReasonText({
+      missing: ['preset'],
+      reasons: ['DSH agent preset mounting is unavailable.'],
+      details: ['preset root is read-only'],
+    }, translate)).toBe('T:settings.capability.preset preset root is read-only')
+    expect(capabilityReasonText({
+      missing: [],
+      reasons: ['legacy host detail'],
+      details: [],
+    }, translate)).toBe('legacy host detail')
+    // The chat-creation guard uses the same localized summary instead of raw
+    // English host reasons.
+    expect(source).toContain("const reason = capabilityReasonText(status, translate) || translate('settings.capabilityUnknown')")
   })
 
   it('marker does not match near-miss samples (negative sample)', () => {

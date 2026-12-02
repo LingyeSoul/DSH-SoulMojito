@@ -43,6 +43,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/main.js'), 'utf8')
@@ -59,6 +60,33 @@ function closingParenOf(text: string, callAt: number): number {
     }
   }
   return -1
+}
+
+/** Loads the panel search helpers out of the built bundle and returns a matcher. */
+function loadPanelSearch(text: string): { matches: (item: Record<string, unknown>, query: string) => boolean } {
+  const start = text.indexOf('const panelSectionAliases = {')
+  const end = text.indexOf('function TavernPanel(', start)
+  expect(start).toBeGreaterThanOrEqual(0)
+  expect(end).toBeGreaterThan(start)
+  const context = vm.createContext({
+    panelSectionGroups: [
+      { id: 'content', label: () => '内容' },
+      { id: 'session', label: () => '会话' },
+      { id: 'system', label: () => '系统' },
+    ],
+  })
+  vm.runInContext(
+    `${text.slice(start, end)}\nglobalThis.__panelSearch = { panelSectionQueryTokens, sectionMatchesPanelQuery }`,
+    context,
+    { filename: 'panel-search.js' },
+  )
+  const api = vm.runInContext('globalThis.__panelSearch', context) as {
+    panelSectionQueryTokens: (value: string) => string[]
+    sectionMatchesPanelQuery: (item: Record<string, unknown>, tokens: string[], translate: (key: string) => string) => boolean
+  }
+  return {
+    matches: (item, query) => api.sectionMatchesPanelQuery(item, api.panelSectionQueryTokens(query), (key: string) => key),
+  }
 }
 
 describe('tavern panel navigation shell layout', () => {
@@ -126,20 +154,57 @@ describe('tavern panel navigation shell layout', () => {
     expect(source).toContain("className: 'dt-panel-expand'")
   })
 
-  it('filters sections from the pinned search box and announces the empty state', () => {
-    // 过滤按当前 locale 显示名小写包含匹配；匹配不到时清单内出空态文案
-    // （panel.searchEmpty），过滤框 Esc 先清词。
+  it('filters sections by labels, ids, groups and bilingual aliases', () => {
+    // The search haystack folds in the section id, the current-locale label,
+    // the group name and bilingual product aliases. Empty results announce
+    // panel.searchEmpty inside the section list.
     expect(source).toContain("const [filter, setFilter] = useState('')")
-    expect(source).toContain('item.label(t).toLowerCase().includes(query)')
-    expect(source).toContain("if (event.key === 'Escape' && filter !== '') setFilter('')")
+    expect(source).toContain('const panelSectionAliases = {')
+    expect(source).toContain('const queryTokens = panelSectionQueryTokens(filter)')
+    expect(source).toContain('panelSections.filter((item) => sectionMatchesPanelQuery(item, queryTokens, t))')
     expect(source).toContain("t('panel.searchEmpty')")
   })
 
+  it('matches bilingual aliases and requires every search token', () => {
+    const search = loadPanelSearch(source)
+    const im = { id: 'im', group: 'system', label: () => '聊天渠道' }
+    const characters = { id: 'characters', group: 'content', label: () => '角色' }
+    expect(search.matches(im, 'qq')).toBe(true)
+    expect(search.matches(im, 'onebot')).toBe(true)
+    expect(search.matches(im, '微信 渠道')).toBe(true)
+    expect(search.matches(im, 'im')).toBe(true)
+    expect(search.matches(im, '系统')).toBe(true)
+    expect(search.matches(im, 'qq 角色')).toBe(false)
+    expect(search.matches(characters, 'character')).toBe(true)
+    expect(search.matches(characters, 'qq')).toBe(false)
+    expect(search.matches(characters, '   ')).toBe(true)
+  })
+
+  it('moves from the search box into matches and clears the filter before closing', () => {
+    // Escape clears first (and must not reach the modal close handler); Enter
+    // opens the first match; arrows focus the first/last match without opening.
+    expect(source).toContain('const handleSearchKeyDown = (event) => {')
+    expect(source).toContain('onKeyDown: handleSearchKeyDown')
+    expect(source).toContain("if (event.key === 'Escape') {")
+    expect(source).toContain('event.stopPropagation()')
+    expect(source).toContain("setFilter('')")
+    expect(source).toContain("if (event.key === 'Enter') {")
+    expect(source).toContain("focusSectionButton(event.key === 'ArrowDown' ? visibleIds[0] : visibleIds[visibleIds.length - 1])")
+  })
+
   it('navigates sections with arrow keys inside the section list', () => {
-    // ↑↓/Home/End 在可见分区间移动激活并聚焦对应按钮（data-dt-section 锚点）；
-    // 原生 Tab 序不受影响。
+    // Arrow keys follow the focused cell (so moving from search into the list
+    // does not skip a match) and focus the button for screen readers. Native
+    // Tab order is untouched.
     expect(source).toContain('const handleNavKeyDown = (event) => {')
     expect(source).toContain('onKeyDown: handleNavKeyDown')
+    expect(source).toContain("const focused = event.target?.getAttribute?.('data-dt-section')")
+    expect(source).toContain('const index = visibleIds.indexOf(current)')
+    // Keyboard order follows the rendered order (top ungrouped, groups, bottom
+    // ungrouped), not registry order.
+    expect(source).toContain('...topUngrouped,')
+    expect(source).toContain('...groupedSections.flatMap((entry) => entry.items),')
+    expect(source).toContain('...bottomUngrouped,')
     expect(source).toContain('requestAnimationFrame(() => focusSectionButton(id))')
   })
 
@@ -182,16 +247,33 @@ describe('tavern panel navigation shell layout', () => {
     expect(mobileLine).not.toContain('.dt-panel-group{display:flex;flex-direction:column')
   })
 
-  it('reveals the active section chip inside the mobile strip', () => {
-    // 程序化切区（总览数字卡片、会话头入口）不会经过横条点击，活动分区可能
-    // 停在可视区外；切区后把 chip 居中滚进横条。桌面导航无横向溢出，guard
-    // 让该 effect 成为 no-op。
+  it('reveals the active section in the desktop list and the mobile strip', () => {
+    // External section changes (overview cards, manual jump buttons, session
+    // header entries) must scroll the active chip into view. Desktop uses the
+    // vertical navlist; mobile centers the horizontal strip; each guard makes
+    // the other branch a no-op.
     expect(source).toContain('const navRef = useRef(null)')
+    expect(source).toContain('const navlistRef = useRef(null)')
     expect(source).toContain("h('nav', { className: 'dt-panel-nav', 'aria-label': t('panel.nav'), ref: navRef },")
     expect(source).toContain('if (!state.panelOpen) return')
-    expect(source).toContain('if (nav === null || nav.scrollWidth <= nav.clientWidth) return')
+    expect(source).toContain('if (list.scrollHeight > list.clientHeight + 1)')
+    expect(source).toContain('list.scrollTop -= listRect.top - chipRect.top')
+    expect(source).toContain('list.scrollTop += chipRect.bottom - listRect.bottom')
+    expect(source).toContain('if (nav.scrollWidth <= nav.clientWidth + 1) return')
     expect(source).toContain('const left = nav.scrollLeft + chipRect.left - navRect.left - (navRect.width - chipRect.width) / 2')
     expect(source).toContain('nav.scrollLeft = Math.max(0, left)')
+  })
+
+  it('offers a complete mobile section directory in the header', () => {
+    // The 25-chip strip cannot reach far sections quickly; a grouped native
+    // select gives phones the whole directory (and keeps working during a filter).
+    // It is a jump menu, not a current-section display: the title already carries that.
+    expect(source).toContain('const jumpOptions = [')
+    expect(source).toContain("h('option', { key: '__jump', value: '', disabled: true }, t('panel.jump'))")
+    expect(source).toContain("className: 'dt-panel-jump'")
+    expect(source).toContain("t('panel.jump')")
+    expect(source).toContain("const next = event.target.value")
+    expect(source).toContain('.dt-panel-jump{display:block')
   })
 
   it('brands the panel shell and the about section with the SoulMojito logo', () => {
@@ -269,6 +351,9 @@ describe('tavern panel navigation shell layout', () => {
     expect('dt-panel-modal-fullX{width'.includes('.dt-panel-modal-full{width')).toBe(false)
     expect("'data-dt-sectionX': item.id".includes("'data-dt-section': item.id")).toBe(false)
     expect("className: 'dt-panel-expandX'".includes("className: 'dt-panel-expand'")).toBe(false)
+    expect("className: 'dt-panel-jumpX'".includes("className: 'dt-panel-jump'")).toBe(false)
+    expect('event.stopPropagationX()'.includes('event.stopPropagation()')).toBe(false)
+    expect("if (list.scrollHeight > list.clientHeight + 2)".includes('if (list.scrollHeight > list.clientHeight + 1)')).toBe(false)
     expect('body.scrollTop = scrollMemory.current[section] ?? 1'.includes('body.scrollTop = scrollMemory.current[section] ?? 0')).toBe(false)
     expect("className: 'dt-footer-label' }, 'SoulMojitoX'".includes("className: 'dt-footer-label' }, 'SoulMojito'")).toBe(false)
     expect('h(SoulMojitoLogoX, { size: 40 })'.includes('h(SoulMojitoLogo, { size: 40 })')).toBe(false)

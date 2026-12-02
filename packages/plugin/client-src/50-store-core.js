@@ -22,8 +22,8 @@
       mods: [],
       modsAvailable: true,
       agentTavern: {
-        native: { available: false, missing: [], reasons: [] },
-        managed: { available: false, missing: [], reasons: [] },
+        native: { available: false, missing: [], reasons: [], details: [] },
+        managed: { available: false, missing: [], reasons: [], details: [] },
       },
       agentNovel: { available: false, missing: [], reasons: [] },
       // 宿主 /update 快照（bootstrap 里带的是磁盘缓存结论）。字段与

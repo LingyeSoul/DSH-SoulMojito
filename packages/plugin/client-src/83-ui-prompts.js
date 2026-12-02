@@ -126,6 +126,31 @@
         error ? h('p', { className: 'dt-error' }, error) : null)
     }
 
+    // Host capability reasons arrive as English diagnostics. Map the known
+    // missing seams to locale keys, keep dynamic details (a preset mount error)
+    // verbatim, and fall back to the raw reason list only when no key matches.
+    const CAPABILITY_REASON_KEYS = {
+      preset: 'settings.capability.preset',
+      'scoped-prompt': 'settings.capability.scopedPrompt',
+      tools: 'settings.capability.tools',
+      'durable-events': 'settings.capability.durableEvents',
+      'agent/context': 'settings.capability.agentContext',
+      'projection-aware-compaction': 'settings.capability.projectionAwareCompaction',
+    }
+
+    function capabilityReasonText(capability, translate) {
+      const missing = Array.isArray(capability?.missing) ? capability.missing : []
+      const details = Array.isArray(capability?.details) ? capability.details : []
+      const localized = missing
+        .map((name) => CAPABILITY_REASON_KEYS[name] === undefined ? '' : translate(CAPABILITY_REASON_KEYS[name]))
+        .filter((text) => text !== '')
+      const reasons = Array.isArray(capability?.reasons) ? capability.reasons : []
+      const fallback = localized.length === 0 && reasons.length > 0 ? reasons.join(' ') : ''
+      return [...localized, ...(fallback === '' ? [] : [fallback]), ...details]
+        .filter((text) => text !== '')
+        .join(' ')
+    }
+
     function ActiveSetupBand() {
       const state = useTavernStore()
       const t = useTranslate()
@@ -256,7 +281,7 @@
                   }, t('settings.contextManaged'))),
                 bootstrap.agentTavern?.managed?.available !== true
                   ? h('p', { className: 'dt-hint' }, t('settings.contextManagedUnavailable', {
-                    reason: bootstrap.agentTavern?.managed?.reasons?.join(' ') || 'host capability check failed',
+                    reason: capabilityReasonText(bootstrap.agentTavern?.managed, t) || t('settings.capabilityUnknown'),
                   }))
                   : null))
             : null,

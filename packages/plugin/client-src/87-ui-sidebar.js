@@ -285,17 +285,24 @@
         const attach = () => {
           frame = 0
           const tree = visibleSidebarTree()
-          if (!tree?.parentElement) {
+          const listArea = tree?.closest('[data-sidebar-list-area]') ?? null
+          const anchor = listArea ?? tree
+          const mount = anchor?.parentElement ?? null
+          if (mount === null) {
             if (current?.isConnected) current.remove()
             current = null
             setHost(null)
             return
           }
-          if (!current || !current.isConnected || current.parentElement !== tree.parentElement) {
+          if (!current || !current.isConnected || current.parentElement !== mount || current.nextElementSibling !== anchor) {
             current?.remove()
             current = document.createElement('div')
-            current.dataset.dshSoulMojitoSidebarHost = ''
-            tree.parentElement.insertBefore(current, tree)
+            // dataset key -> data-dsh-soulmojito-sidebar-host, matching the
+            // stylesheet and the native-tree exclusion selector. The old
+            // dshSoulMojito key produced data-dsh-soul-mojito-sidebar-host and
+            // silently skipped every host rule.
+            current.dataset.dshSoulmojitoSidebarHost = ''
+            mount.insertBefore(current, anchor)
             setHost(current)
           }
         }
@@ -541,7 +548,7 @@
           : option.text.length > 260 ? `${option.text.slice(0, 259)}…` : option.text)))))
     }
 
-    function TavernSidebar({ ctx, useSessions, floating, onClose, allowChatImport }) {
+    function TavernSidebar({ ctx, useSessions, floating, onClose, allowChatImport, preview }) {
       const state = useTavernStore()
       const t = useTranslate()
       const currentSession = useCurrentSessionId(useSessions)
@@ -549,6 +556,51 @@
       const [expandedGroup, setExpandedGroup] = useState('')
       const [greetingPicker, setGreetingPicker] = useState(null)
       const [error, setError] = useState('')
+      // Single-scroll sidebar: the native sidebar scrollport is the only scroller.
+      // The host mount renders a capped preview per section; "show all" expands the
+      // section in place so the outer scrollport carries the full list. The panel
+      // mount passes no preview and lets the panel body own the scroll instead.
+      const previewEnabled = preview === true
+      const [showAllSections, setShowAllSections] = useState({ tavern: false, workbench: false })
+      const [overflowSections, setOverflowSections] = useState({ tavern: false, workbench: false })
+      const tavernPreviewRef = useRef(null)
+      const workbenchPreviewRef = useRef(null)
+      const tavernOpen = !state.sidebarCollapsed.tavern
+      const workbenchOpen = !state.sidebarCollapsed.workbench
+      useEffect(() => {
+        if (!previewEnabled) return undefined
+        const previews = { tavern: tavernPreviewRef.current, workbench: workbenchPreviewRef.current }
+        const update = () => {
+          setOverflowSections((current) => {
+            let changed = false
+            const next = { ...current }
+            for (const section of ['tavern', 'workbench']) {
+              const node = previews[section]
+              const value = node !== null && node.scrollHeight > node.clientHeight + 1
+              if (next[section] !== value) {
+                next[section] = value
+                changed = true
+              }
+            }
+            return changed ? next : current
+          })
+        }
+        update()
+        const observers = []
+        if (typeof ResizeObserver !== 'undefined') {
+          const observer = new ResizeObserver(update)
+          for (const node of Object.values(previews)) if (node !== null) observer.observe(node)
+          observers.push(observer)
+        }
+        if (typeof MutationObserver !== 'undefined') {
+          const observer = new MutationObserver(update)
+          for (const node of Object.values(previews)) {
+            if (node !== null) observer.observe(node, { childList: true, subtree: true })
+          }
+          observers.push(observer)
+        }
+        return () => { for (const observer of observers) observer.disconnect() }
+      }, [previewEnabled, tavernOpen, workbenchOpen, showAllSections.tavern, showAllSections.workbench])
       const startCharacterChat = (character) => {
         setError('')
         void fetchCharacterCard(character).then((card) => {
@@ -570,15 +622,13 @@
         })
       }
       const groups = state.bootstrap.groups || []
-      // 分区折叠（酒馆 / 写卡工作台）：标题本身是折叠钮，chevron 与
-      // dt-character-toggle 同款旋转惯例；折叠只藏内容，标题行常驻。
-      // 两分区内容各自进 .dt-sidebar-scroll 滚动容器（2026-10-16 用户反馈：
-      // 角色卡/会话过多时整块侧栏把宿主会话工作区挤到看不见）——固定高度上限
-      // （min(320px,32vh)）+ overflow-y:auto，宿主会话树永远留得住可视区。
-      const tavernOpen = !state.sidebarCollapsed.tavern
-      const workbenchOpen = !state.sidebarCollapsed.workbench
+      // Section collapse remains the persisted store field; show-all is a
+      // transient preview expansion and resets when the section is collapsed.
       const toggleSidebarSection = (section) => {
         const next = { ...state.sidebarCollapsed, [section]: !state.sidebarCollapsed[section] }
+        if (!next[section]) {
+          setShowAllSections((current) => current[section] ? { ...current, [section]: false } : current)
+        }
         // Toggle writes through the same normalizer as the initial read, so a
         // malformed stored payload is replaced by a complete valid object.
         update({ sidebarCollapsed: writeSidebarCollapsed(next) })
@@ -591,11 +641,33 @@
       },
       h('span', { className: 'dt-sidebar-chevron' }, h(IconChevronDownOutline14, { className: open ? 'dt-chevron-open' : '' })),
       h('span', { className: 'dt-sidebar-heading-label' }, icon, h('strong', null, label)))
+      const sectionBody = (section, content) => {
+        if (!previewEnabled) return content
+        const expanded = showAllSections[section] === true
+        const overflowing = overflowSections[section] === true
+        const previewRef = section === 'tavern' ? tavernPreviewRef : workbenchPreviewRef
+        const previewId = `dt-sidebar-preview-${section}`
+        return h(React.Fragment, null,
+          expanded || overflowing
+            ? h('button', {
+              type: 'button',
+              className: 'dt-sidebar-more',
+              'aria-expanded': expanded,
+              'aria-controls': previewId,
+              onClick: () => setShowAllSections((current) => ({ ...current, [section]: !current[section] })),
+            }, t(expanded ? 'nav.showLess' : 'nav.showAll'))
+            : null,
+          h('div', {
+            id: previewId,
+            ref: previewRef,
+            className: `dt-sidebar-preview${expanded ? ' dt-sidebar-preview-expanded' : ''}${!expanded && overflowing ? ' dt-sidebar-preview-more' : ''}`,
+          }, content))
+      }
       return h('section', { className: `dt-sidebar ${floating ? 'dt-sidebar-floating' : ''}`, 'aria-label': t('nav.chats') },
         h('div', { className: 'dt-sidebar-heading' },
           headingToggle(tavernOpen, t('nav.title'), h(IconUserOutline16), 'tavern'),
           floating ? h('button', { type: 'button', title: t('nav.close'), onClick: onClose }, '×') : null),
-        tavernOpen ? h('div', { className: 'dt-sidebar-scroll dt-sidebar-tavern' },
+        tavernOpen ? sectionBody('tavern', h('div', { className: 'dt-sidebar-scroll dt-sidebar-tavern' },
           state.bootstrap.characters.map((character) => {
             const open = expanded === character
             return h('div', { key: character, className: 'dt-character-group' },
@@ -634,7 +706,7 @@
                   },
                 }, h(IconPlusOutline16))),
               open ? h(ChatList, { ctx, character: group.name, currentSession, group: true, allowImport: allowChatImport }) : null)
-          })) : null,
+          }))) : null,
         h('div', { className: 'dt-sidebar-heading dt-sidebar-subheading' },
           headingToggle(workbenchOpen, t('nav.workbench'), '✎ ', 'workbench'),
           h('button', {
@@ -648,8 +720,8 @@
               })
             },
           }, h(IconPlusOutline16))),
-        workbenchOpen ? h('div', { className: 'dt-sidebar-scroll dt-sidebar-workbench' },
-          h(WorkbenchList, { ctx, useSessions, currentSession })) : null,
+        workbenchOpen ? sectionBody('workbench', h('div', { className: 'dt-sidebar-scroll dt-sidebar-workbench' },
+          h(WorkbenchList, { ctx, useSessions, currentSession }))) : null,
         state.navigationStatus ? h('span', { className: 'dt-sidebar-status' }, state.navigationStatus) : null,
         error ? h('span', { className: 'dt-sidebar-error' }, error) : null,
         greetingPicker ? h(TavernGreetingPicker, {

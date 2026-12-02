@@ -3,12 +3,12 @@
  * 工作台默认保持收起，并且酒馆区域和写卡工作台区域固定一定高度，并且支持滚动，
  * 防止会话、角色卡过多导致原始会话工作区被挤压到看不见」）。
  *
- * 背景：侧栏以宿主会话列表上方的一个 flex:none 插槽注入（
- * [data-dsh-soulmojito-sidebar-host]），整块高度由内容决定。角色卡 + 每个角色的
- * 聊天列表 + 分组 + 写卡工作台会话累计增高时，宿主原生会话树被推到视口外——两块
- * 内容都无法让位。改法是给两个分区各自一个固定高度上限的滚动容器
- * （.dt-sidebar-scroll + 分区类，max-height:min(320px,32vh) + overflow-y:auto），
- * 并把写卡工作台的默认折叠态置为收起（标题行的「+」钮折叠态仍可新建）。
+ * 背景：侧栏插槽最初塞在原生会话树 body 里，两个分区各自固定高度 + overflow-y:auto；
+ * 结果宿主侧栏 scrollport 与分区滚动容器形成嵌套滚动，且插槽高度挤占原生会话树。
+ * 2026-12-02 改为：插槽挂到 [data-sidebar-list-area] 之前，原生列表改成内容高度，
+ * 整条侧栏只保留宿主 [data-sidebar-scrollport] 一个滚动条；两个分区在宿主内先显示
+ * 上限高度的 preview，内容超限时出现「展开全部」，展开后由外层 scrollport 承接。
+ * 面板挂载点不传 preview，由 .dt-panel-body 独占滚动。
  *
  * 为什么不写布局断言：client half 是宿主 ModuleLoader 的 IIFE，没有模块出口；
  * jsdom 也没有布局引擎（量不出「谁溢出、谁在滚」）。真实几何已在 headless
@@ -33,6 +33,11 @@ const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../cl
 const TAVERN_WRAPPER = "h('div', { className: 'dt-sidebar-scroll dt-sidebar-tavern' }"
 const WORKBENCH_WRAPPER = "h('div', { className: 'dt-sidebar-scroll dt-sidebar-workbench' }"
 const SCROLL_RULE = '.dt-sidebar-scroll{display:flex;flex-direction:column;min-height:0;max-height:min(320px,32vh);overflow-y:auto;overflow-x:hidden}'
+const HOST_SCROLL_OVERRIDE = '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-scroll{max-height:none;overflow:visible}'
+const PANEL_SCROLL_OVERRIDE = '.dt-panel-body .dt-sidebar-scroll{max-height:none;overflow:visible}'
+const PREVIEW_RULE = '[data-dsh-soulmojito-sidebar-host] .dt-sidebar-preview{max-height:min(320px,32vh);overflow:hidden;position:relative}'
+const LIST_AREA_RULE = 'div:has(> [data-dsh-soulmojito-sidebar-host]) > [data-sidebar-list-area]{flex:none!important;height:auto!important}'
+const HOST_ANCHOR = "const listArea = tree?.closest('[data-sidebar-list-area]') ?? null"
 const COLLAPSE_STORAGE_KEY = 'dsh-soulmojito:sidebar-collapsed'
 
 interface CollapseState { tavern: boolean; workbench: boolean }
@@ -126,11 +131,48 @@ describe('tavern sidebar section height contract', () => {
     expect(listAt).toBeLessThan(workbenchEnd)
   })
 
-  it('caps the section height and scrolls instead of growing', () => {
-    // 唯一一条让「固定高度 + 滚动」成立的规则；max-height 是钳制增长的关键，
-    // 只留 flex 布局或换成 overflow:visible 都会让插槽重新无限增高。
+  it('keeps the capped scroll rule as a fallback for non-mount surfaces', () => {
+    // The base rule still guards the floating/other mounts; the two real mount
+    // points override it below.
     expect(source).toContain(SCROLL_RULE)
     expect(source).not.toContain('[data-dsh-soulmojito-sidebar-host]{flex:none;margin:0 0 6px;padding-right:var(--dsh-session-list-edge-inset,8px);max-height')
+  })
+
+  it('moves the host before the native list area and fixes the host attribute', () => {
+    // The old attribute spelling produced data-dsh-soul-mojito-sidebar-host while
+    // the CSS/tree filter looked for data-dsh-soulmojito-sidebar-host.
+    expect(source).toContain(HOST_ANCHOR)
+    expect(source).toContain('const anchor = listArea ?? tree')
+    expect(source).toContain('mount.insertBefore(current, anchor)')
+    expect(source).toContain("current.dataset.dshSoulmojitoSidebarHost = ''")
+  })
+
+  it('keeps one scrollport by overriding the inner scroll and sizing the native list to content', () => {
+    expect(source).toContain(HOST_SCROLL_OVERRIDE)
+    expect(source).toContain(PANEL_SCROLL_OVERRIDE)
+    expect(source).toContain(LIST_AREA_RULE)
+  })
+
+  it('caps host sections behind a preview with an explicit show-all control', () => {
+    expect(source).toContain(PREVIEW_RULE)
+    expect(source).toContain('const sectionBody = (section, content) => {')
+    expect(source).toContain("sectionBody('tavern', h('div', { className: 'dt-sidebar-scroll dt-sidebar-tavern' }")
+    expect(source).toContain("sectionBody('workbench', h('div', { className: 'dt-sidebar-scroll dt-sidebar-workbench' }")
+    expect(source).toContain("className: 'dt-sidebar-more'")
+    expect(source).toContain("t(expanded ? 'nav.showLess' : 'nav.showAll')")
+    expect(source).toContain('const previewId = `dt-sidebar-preview-${section}`')
+    expect(source).toContain("'aria-controls': previewId")
+    expect(source).toContain('dt-sidebar-preview-expanded')
+    expect(source).toContain('dt-sidebar-preview-more')
+    expect(source).toContain('new MutationObserver(update)')
+    expect(source).toContain('new ResizeObserver(update)')
+  })
+
+  it('keeps the panel chats mount on the panel body scroll', () => {
+    // The panel mount omits preview; .dt-panel-body is the only scroller there.
+    expect(source).toContain("h(TavernSidebar, { ctx: host.ctx, useSessions: host.useSessions, allowChatImport: true })")
+    expect(source).not.toContain("h(TavernSidebar, { ctx: host.ctx, useSessions: host.useSessions, allowChatImport: true, preview")
+    expect(source).toContain("h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true })")
   })
 
   it('seeds the store from the persisted collapse state, defaulting the workbench to collapsed', () => {
@@ -155,6 +197,10 @@ describe('tavern sidebar section height contract', () => {
     expect('.dt-sidebar-scroll{display:flex;flex-direction:column;overflow:visible}'.includes(SCROLL_RULE)).toBe(false)
     expect("className: 'dt-sidebar-tavern-gone'".includes(TAVERN_WRAPPER)).toBe(false)
     expect("className: 'dt-sidebar-workbench-gone'".includes(WORKBENCH_WRAPPER)).toBe(false)
+    expect('[data-dsh-soulmojito-sidebar-hostX] .dt-sidebar-scroll{max-height:none;overflow:visible}'.includes(HOST_SCROLL_OVERRIDE)).toBe(false)
+    expect('div:has(> [data-dsh-soulmojito-sidebar-hostX]) > [data-sidebar-list-area]{flex:none!important;height:auto!important}'.includes(LIST_AREA_RULE)).toBe(false)
+    expect("current.dataset.dshSoulMojitoSidebarHost = ''".includes("current.dataset.dshSoulmojitoSidebarHost = ''")).toBe(false)
+    expect("className: 'dt-sidebar-more-gone'".includes("className: 'dt-sidebar-more'")).toBe(false)
     expect('sidebarCollapsed: { tavern: false, workbench: true },'.includes('sidebarCollapsed: readSidebarCollapsed(),')).toBe(false)
   })
 })
@@ -208,7 +254,7 @@ describe('sidebar collapse memory', () => {
  */
 describe('panel-only chat import entry', () => {
   const PANEL_MOUNT = "h(TavernSidebar, { ctx: host.ctx, useSessions: host.useSessions, allowChatImport: true })"
-  const HOST_MOUNT = 'createPortal(h(TavernSidebar, { ctx: PanelHost.context, useSessions }), host)'
+  const HOST_MOUNT = 'createPortal(h(TavernSidebar, { ctx: PanelHost.context, useSessions, preview: true }), host)'
   const IMPORT_ROW = "allowImport && !group ? h('div', { className: 'dt-sidebar-chat-tools' }"
   const CHAT_TOOLS_RULE = '.dt-sidebar-chat-tools{display:flex;align-items:center;gap:6px;padding:0 0 6px;min-width:0}'
 
