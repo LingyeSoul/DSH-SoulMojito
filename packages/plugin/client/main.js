@@ -14306,7 +14306,7 @@ window.__ModuleLoader__.load({
     // 面板分区注册表（提案 0015 §3.5 P0）：{id, icon, label, component}。
     // label 是 locale thunk（渲染点传入当前 t，宿主 locale 切换跟随——MVU 侧栏
     // tab 的 title thunk 先例）；component 收 {ctx, useSessions} 统一面板宿主
-    // 参数，各分区自取所需。registerPanelSection 追加在尾部：内置 18 分区的
+    // 参数，各分区自取所需。registerPanelSection 追加在尾部：内置 25 分区的
     // 顺序即注册顺序，行为与常量 + 三元链时代零变化；P1 的 Mod 面板分区
     // （声明式清单 + 通用 ModSurface 渲染器）以同一入口追加。
     // 分区分组（2026-10-21 导航重做，用户反馈「面板特别难用」）：导航按

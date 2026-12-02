@@ -884,7 +884,7 @@ function checkFrontendRuntimeText(text) {
     '.dt-panel-navlist{display:flex;flex-direction:column;gap:2px;flex:1;min-height:0;overflow-y:auto}',
     '.dt-panel-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;min-height:52px;padding:8px 16px;border-bottom:1px solid var(--dsw-alias-border-l2)}',
     // 移动端横条（同日移动端实况回归）：700px 断点里清单容器必须退场
-    // （display:contents）——留着它，18 个分区按钮会在横向按钮条里竖排堆叠、
+    // （display:contents）——留着它，25 个分区按钮会在横向按钮条里竖排堆叠、
     // 把主区挤没（headless Chrome 390×844 实测：nav 667px / 主区 33px）。
     '.dt-panel-navlist{display:contents}',
     // 2026-10-23 移动端标题区实况：2026-10-21 的分组容器是新的列向盒，移动端
