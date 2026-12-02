@@ -1,7 +1,7 @@
 import { detectPresetKind, parseContextTemplate, parseInstructTemplate, parsePreset, parseReasoningTemplate, parseSystemPromptPreset, RegexPlacement, type ChatLogIR, type ChatMessage, type CharacterCardIR, type RegexScriptIR } from '../../tavern-format/src/index.js'
 import { createMacroEngine, type MacroCardFields } from '../../tavern-macros/src/index.js'
 import { applyRegexScripts } from '../../tavern-script/src/index.js'
-import type { TavernState, TavernStore } from '../../tavern-store/src/index.js'
+import type { TavernCompactionOverride, TavernState, TavernStore } from '../../tavern-store/src/index.js'
 import { collectSessionRegexScripts } from './regex-session.js'
 
 export const DEFAULT_USER = 'User'
@@ -126,14 +126,21 @@ export function parsePresetOrThrow(data: Record<string, unknown>): void {
   throw new Error('preset format not recognized (expected chat completion prompts, context, instruct, textgen sampler, system prompt, or reasoning template)')
 }
 
-/** 压缩总结模型覆盖（提案 0006 §4.3）：成对非空 provider/model 才生效，
- * null/空串/半空一律清除为 undefined（回落部署配置与会话路由）。 */
-export function compactionOverrideOf(value: unknown): { curatorProvider: string; curatorModel: string } | undefined {
+/** 压缩运行时覆盖（提案 0006 §4.3）：模型成对非空才生效，比例独立生效；
+ * 非法字段一律丢弃，全部无效时清除为 undefined（回落部署配置与会话路由）。 */
+export function compactionOverrideOf(value: unknown): TavernCompactionOverride | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
   const provider = typeof record['curatorProvider'] === 'string' ? record['curatorProvider'].trim() : ''
   const model = typeof record['curatorModel'] === 'string' ? record['curatorModel'].trim() : ''
-  return provider !== '' && model !== ''
-    ? { curatorProvider: provider, curatorModel: model }
+  const rawRatio = record['usageThresholdRatio']
+  const usageThresholdRatio = typeof rawRatio === 'number' && Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio <= 1
+    ? rawRatio
     : undefined
+  const pair = provider !== '' && model !== ''
+  if (!pair && usageThresholdRatio === undefined) return undefined
+  return {
+    ...(pair ? { curatorProvider: provider, curatorModel: model } : {}),
+    ...(usageThresholdRatio === undefined ? {} : { usageThresholdRatio }),
+  }
 }

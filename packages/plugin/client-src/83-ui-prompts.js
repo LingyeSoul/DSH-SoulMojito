@@ -165,6 +165,11 @@
       // 部署配置（profile patch 的 curatorProvider/Model），再回落会话模型。
       useEffect(() => { if (snapshot.models.status === 'idle') void loadModels().catch(() => {}) }, [])
       const compaction = bootstrap.state.compaction
+      const compactionRatio = typeof compaction?.usageThresholdRatio === 'number' ? compaction.usageThresholdRatio : ''
+      const [ratioDraft, setRatioDraft] = useState(compactionRatio === '' ? '' : String(compactionRatio))
+      useEffect(() => {
+        setRatioDraft(compactionRatio === '' ? '' : String(compactionRatio))
+      }, [compactionRatio])
       const compactionValue = compaction?.curatorProvider && compaction?.curatorModel
         ? `${compaction.curatorProvider}\u0000${compaction.curatorModel}` : ''
       const compactionOptions = []
@@ -177,14 +182,36 @@
         }
       }
       const changeCompaction = (next) => {
-        if (next === '') { applyPatch({ compaction: null }); return }
+        const ratio = compactionRatio === '' ? undefined : compactionRatio
+        if (next === '') {
+          applyPatch({ compaction: ratio === undefined ? null : { usageThresholdRatio: ratio } })
+          return
+        }
         const separator = next.indexOf('\u0000')
         applyPatch({
           compaction: {
             curatorProvider: next.slice(0, separator),
             curatorModel: next.slice(separator + 1),
+            ...(ratio === undefined ? {} : { usageThresholdRatio: ratio }),
           },
         })
+      }
+      // 比例即时写回只在失焦/回车发生：逐键提交会在输入 "0.8" 时先写一次 0.8，
+      // 且每次写回都刷新 bootstrap，容易在输入途中把草稿重置。
+      const commitRatio = () => {
+        const raw = ratioDraft.trim()
+        const next = raw === '' ? undefined : Number(raw)
+        if (next !== undefined && (!Number.isFinite(next) || next < 0.05 || next > 1)) {
+          setError(t('settings.compactionRatioInvalid'))
+          setRatioDraft(compactionRatio === '' ? '' : String(compactionRatio))
+          return
+        }
+        const override = { ...(compaction ?? {}) }
+        if (next === undefined) delete override.usageThresholdRatio
+        else override.usageThresholdRatio = next
+        const hasPair = typeof override.curatorProvider === 'string' && override.curatorProvider !== ''
+          && typeof override.curatorModel === 'string' && override.curatorModel !== ''
+        applyPatch({ compaction: hasPair || override.usageThresholdRatio !== undefined ? override : null })
       }
       return h('section', { className: 'dt-settings-band' },
         h('h3', null, t('settings.activeSetup')),
@@ -217,7 +244,20 @@
               onChange: (event) => changeCompaction(event.target.value),
             },
               h('option', { key: '', value: '' }, t('settings.compactionModelFollow')),
-              compactionOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label))))),
+              compactionOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label)))),
+          h('label', { className: 'dt-field', title: t('settings.compactionRatioHint') },
+            h('span', { className: 'dt-label' }, t('settings.compactionRatio')),
+            h('input', {
+              type: 'number',
+              min: 0.05,
+              max: 1,
+              step: 0.05,
+              placeholder: '0.7',
+              value: ratioDraft,
+              onChange: (event) => setRatioDraft(event.target.value),
+              onBlur: commitRatio,
+              onKeyDown: (event) => { if (event.key === 'Enter') commitRatio() },
+            }))),
         error ? h('p', { className: 'dt-error' }, error) : null)
     }
 

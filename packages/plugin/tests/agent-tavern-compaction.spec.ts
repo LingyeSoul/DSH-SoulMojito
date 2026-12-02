@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { compactionOverrideOf } from '../src/prompt-context.js'
 import {
   CURATOR_CONFIG_KEYS,
   DEFAULT_USAGE_THRESHOLD_RATIO,
@@ -80,6 +81,20 @@ describe('AgentTavern compaction curator shared contract', () => {
 
   it('returns an empty split for an empty row config', () => {
     expect(splitCuratorConfig({})).toEqual({ curator: {}, basic: {} })
+  })
+})
+
+describe('panel compaction override parser (proposal 0006 §4.3)', () => {
+  it('keeps a ratio-only override and a model pair with the ratio', () => {
+    expect(compactionOverrideOf({ usageThresholdRatio: 0.6 })).toEqual({ usageThresholdRatio: 0.6 })
+    expect(compactionOverrideOf({ curatorProvider: ' p ', curatorModel: ' m ', usageThresholdRatio: 0.5 }))
+      .toEqual({ curatorProvider: 'p', curatorModel: 'm', usageThresholdRatio: 0.5 })
+  })
+
+  it('drops the invalid half pair but keeps a valid ratio, and clears empty shapes', () => {
+    expect(compactionOverrideOf({ curatorProvider: 'p', usageThresholdRatio: 0.5 })).toEqual({ usageThresholdRatio: 0.5 })
+    expect(compactionOverrideOf({ curatorProvider: 'p', usageThresholdRatio: 2 })).toBeUndefined()
+    expect(compactionOverrideOf(null)).toBeUndefined()
   })
 })
 

@@ -4474,11 +4474,17 @@ function normalizeSessionBindings(value) {
 }
 function normalizeCompactionOverride(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
-  const provider = value.curatorProvider;
-  const model = value.curatorModel;
-  if (typeof provider !== "string" || typeof model !== "string") return void 0;
-  if (provider.trim() === "" || model.trim() === "") return void 0;
-  return { curatorProvider: provider, curatorModel: model };
+  const record = value;
+  const provider = typeof record.curatorProvider === "string" ? record.curatorProvider.trim() : "";
+  const model = typeof record.curatorModel === "string" ? record.curatorModel.trim() : "";
+  const rawRatio = record.usageThresholdRatio;
+  const usageThresholdRatio = typeof rawRatio === "number" && Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio <= 1 ? rawRatio : void 0;
+  const pair = provider !== "" && model !== "";
+  if (!pair && usageThresholdRatio === void 0) return void 0;
+  return {
+    ...pair ? { curatorProvider: provider, curatorModel: model } : {},
+    ...usageThresholdRatio === void 0 ? {} : { usageThresholdRatio }
+  };
 }
 function normalizeStringList2(value) {
   if (!Array.isArray(value)) return [];

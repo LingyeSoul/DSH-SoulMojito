@@ -164,6 +164,25 @@ describe('curator summarize wiring (regression: unawaited async target resolutio
     await tavern.updateState(() => ({ compaction: undefined }))
   })
 
+  it('prefers the panel runtime usage ratio over the deployment gate ratio', async () => {
+    mockState.basicCalls.length = 0
+    const state = { pressureTokens: 800, sampledSurfaceTokens: 0, surfaceTokens: 0, contextWindow: 1000 }
+    const curator = new TavernCompactionCurator(
+      freshCtx({ sessionProjections: { stateOf: () => state } }),
+      { usageThresholdRatio: 0.9 },
+    )
+    // 部署层 0.9 > 真实 0.8：闸门拦截，宿主启发式不执行。
+    await curator.compactIfNeeded(storyAgent() as never, 'pressure')
+    expect(mockState.basicCalls).toHaveLength(0)
+    const tavern = await TavernStore.open(join(home, 'soulmojito'))
+    await tavern.updateState(() => ({ compaction: { usageThresholdRatio: 0.5 } }))
+    // 面板 0.5 ≤ 真实 0.8：立即生效，无需重启 curator；mock 的压力路径返回
+    // null，curator 按 0006 §4.2 再走一次 context-overflow 兜底。
+    await curator.compactIfNeeded(storyAgent() as never, 'pressure')
+    expect(mockState.basicCalls.map((call) => call.trigger)).toEqual(['pressure', 'context-overflow'])
+    await tavern.updateState(() => ({ compaction: undefined }))
+  })
+
   it('sends the RP checkpoint instruction as the trailing user message', async () => {
     const curator = new TavernCompactionCurator(freshCtx(), { curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2' })
     await curator.summarize(storyInput as never, storyAgent() as never)

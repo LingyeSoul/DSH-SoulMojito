@@ -863,18 +863,27 @@ describe('TavernStore', () => {
   }))
 
 
-  it('状态：压缩总结模型覆盖成对存取，半空/空白形状视为未设置', withStore(async (store, dir) => {
+  it('状态：压缩覆盖按字段归一，模型成对、比例独立', withStore(async (store, dir) => {
     await store.patchState({ compaction: { curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2' } })
     expect((await store.getState()).compaction).toEqual({ curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2' })
     // 持久化后重开（readState 归一化）保持不变。
-    await store.patchState({ compaction: { curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2' } })
-    expect((await store.getState()).compaction).toEqual({ curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2' })
+    await store.patchState({ compaction: { curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2', usageThresholdRatio: 0.6 } })
+    expect((await store.getState()).compaction).toEqual({
+      curatorProvider: 'siliconflow', curatorModel: 'zai-org/GLM-5.2', usageThresholdRatio: 0.6,
+    })
+    // 比例可以单独存在；模型半空时只保留比例。
+    await store.patchState({ compaction: { usageThresholdRatio: 0.55 } })
+    expect((await store.getState()).compaction).toEqual({ usageThresholdRatio: 0.55 })
     await writeFile(path.join(dir, 'state.json'), JSON.stringify({
-      compaction: { curatorProvider: 'only-provider' },
+      compaction: { curatorProvider: 'only-provider', usageThresholdRatio: 0.5 },
+    }))
+    expect((await store.getState()).compaction).toEqual({ usageThresholdRatio: 0.5 })
+    await writeFile(path.join(dir, 'state.json'), JSON.stringify({
+      compaction: { curatorProvider: '  ', curatorModel: 'm' },
     }))
     expect((await store.getState()).compaction).toBeUndefined()
     await writeFile(path.join(dir, 'state.json'), JSON.stringify({
-      compaction: { curatorProvider: '  ', curatorModel: 'm' },
+      compaction: { usageThresholdRatio: 1.5 },
     }))
     expect((await store.getState()).compaction).toBeUndefined()
   }))

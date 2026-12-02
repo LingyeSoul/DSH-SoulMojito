@@ -157,7 +157,8 @@ export class TavernCompactionCurator extends BasicCompactionEngine {
       return super.compactIfNeeded(agent, trigger, signal)
     }
     const read = pressureStateOf(this.ctx, agent.session)
-    const decision = usagePressureDecision(read.ok ? read.state : undefined, this.usageThresholdRatio)
+    const ratio = await this.resolveUsageThresholdRatio()
+    const decision = usagePressureDecision(read.ok ? read.state : undefined, ratio)
     if (decision.kind === 'block') return null
     if (decision.kind === 'passthrough') {
       this.warnGateUnanchoredOnce(agent.session.id, read.ok ? unanchoredReasonOf(read.state) : read.failure)
@@ -171,6 +172,18 @@ export class TavernCompactionCurator extends BasicCompactionEngine {
       warn(this.ctx, `usage-anchored compaction fallback failed: ${messageOf(error)}`)
       return null
     }
+  }
+
+  /** 闸门比例解析：面板运行时覆盖（state.compaction.usageThresholdRatio）>
+   * 部署层 curator 行配置 > 默认 0.7；存储读取失败按未覆盖处理。 */
+  private async resolveUsageThresholdRatio(): Promise<number> {
+    try {
+      const runtime = (await (await tavernStore()).getState()).compaction?.usageThresholdRatio
+      if (typeof runtime === 'number' && Number.isFinite(runtime) && runtime > 0 && runtime <= 1) return runtime
+    } catch {
+      // Store unavailable: the deployment layer or the default still applies.
+    }
+    return this.usageThresholdRatio
   }
 
   /** 非剧情会话透传宿主默认摘要；剧情会话改用 RP 检查点。 */

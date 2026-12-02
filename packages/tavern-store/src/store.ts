@@ -397,10 +397,12 @@ export interface MemoryEmbeddingLocalSettings {
   batchSize?: number
 }
 
-/** 面板可写的压缩设置；provider/model 必须成对出现，空串视为未设置。 */
+/** 面板可写的压缩设置：模型字段成对生效，比例独立生效，空值即未设置。 */
 export interface TavernCompactionOverride {
-  curatorProvider: string
-  curatorModel: string
+  curatorProvider?: string
+  curatorModel?: string
+  /** 真实用量闸门比例 (0,1]；缺省跟随部署层，再缺省 0.7。 */
+  usageThresholdRatio?: number
 }
 
 export interface Persona {
@@ -2494,14 +2496,23 @@ function normalizeSessionBindings(value: unknown): Record<string, TavernSessionB
     .filter((entry): entry is readonly [string, TavernSessionBinding] => entry[1] !== undefined))
 }
 
-/** 压缩覆盖只接受成对的非空 provider/model；其余形状一律视为未设置。 */
+/** 压缩覆盖逐字段归一：模型成对非空才保留，比例必须在 (0,1]；
+ * 没有任何有效字段时视为未设置。 */
 function normalizeCompactionOverride(value: unknown): TavernCompactionOverride | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const provider = (value as Record<string, unknown>).curatorProvider
-  const model = (value as Record<string, unknown>).curatorModel
-  if (typeof provider !== 'string' || typeof model !== 'string') return undefined
-  if (provider.trim() === '' || model.trim() === '') return undefined
-  return { curatorProvider: provider, curatorModel: model }
+  const record = value as Record<string, unknown>
+  const provider = typeof record.curatorProvider === 'string' ? record.curatorProvider.trim() : ''
+  const model = typeof record.curatorModel === 'string' ? record.curatorModel.trim() : ''
+  const rawRatio = record.usageThresholdRatio
+  const usageThresholdRatio = typeof rawRatio === 'number' && Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio <= 1
+    ? rawRatio
+    : undefined
+  const pair = provider !== '' && model !== ''
+  if (!pair && usageThresholdRatio === undefined) return undefined
+  return {
+    ...(pair ? { curatorProvider: provider, curatorModel: model } : {}),
+    ...(usageThresholdRatio === undefined ? {} : { usageThresholdRatio }),
+  }
 }
 
 /** 从 regex 来源回填时的逐条计数（skipped = 已存在/跨来源重名）。 */

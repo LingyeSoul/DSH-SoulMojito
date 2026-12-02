@@ -47,7 +47,7 @@ dsh plugin --profile desktop add github:LingyeSoul/DSH-SoulMojito#path:/packages
 
 - **AgentTavern 绑定的会话**使用 RP 检查点模板（Story So Far / Characters / World Canon / Open Threads / Current Scene / Memory Maintenance / Critical Context），其中 Memory Maintenance 段显式记录记忆工具的维护状态，使记忆职责跨 compaction 延续；摘要语言跟随对话。
 - **其余会话**（编码等）原样透传宿主默认摘要，零影响。
-- 可选 curator 专属配置（其余配置键与 basic 完全一致）：`curatorProvider` / `curatorModel` 为 RP 摘要指定独立模型（缺省跟随当前路由），`curatorMaxTokens` 覆盖摘要输出上限（缺省 8192）。在 profile 的 `cordis.patch.yml` 给 `id: compaction-basic` 行加 `config` 即可。
+- 可选 curator 专属配置（其余配置键与 basic 完全一致）：`curatorProvider` / `curatorModel` 为 RP 摘要指定独立模型（缺省跟随当前路由），`curatorMaxTokens` 覆盖摘要输出上限（缺省 8192），`usageThresholdRatio` 调整真实用量闸门（缺省 0.7；面板“上下文压缩比例”可运行时覆盖）。在 profile 的 `cordis.patch.yml` 给 `id: compaction-basic` 行加 `config` 即可。
 
 回退：在 profile `cordis.patch.yml` 写 `- id: compaction-basic` + `name: '@deepseek-ai/dsh-compaction-basic'` 覆写回去。摘要调用与宿主默认 summarizer 同为 logged 的 `ctx.llm.stream` 辅助调用，`;compact` 手动命令与自动 compaction 共用该后端。
 

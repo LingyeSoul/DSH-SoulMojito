@@ -6919,6 +6919,9 @@ window.__ModuleLoader__.load({
       'settings.compactionModel': 'Compaction summarizer',
       'settings.compactionModelFollow': 'Follow deployment config',
       'settings.compactionModelHint': 'Model that condenses story sessions (AgentTavern / AgentNovel) when context is compacted. Prefer a large-context model; empty falls back to the deployment config, then the session model.',
+      'settings.compactionRatio': 'Context compaction ratio',
+      'settings.compactionRatioHint': 'Compaction triggers when real context usage reaches this fraction of the context window (0.05–1). Empty follows the deployment config; the default is 0.7. Lower values compact earlier.',
+      'settings.compactionRatioInvalid': 'Compaction ratio must be between 0.05 and 1.',
       'settings.defaultArchitecture': 'New chat architecture',
       'settings.architectureAgent': 'AgentTavern',
       'settings.architectureSt': 'ST',
@@ -8401,6 +8404,9 @@ window.__ModuleLoader__.load({
       'settings.compactionModel': '压缩总结模型',
       'settings.compactionModelFollow': '跟随部署配置',
       'settings.compactionModelHint': '剧情会话（AgentTavern / AgentNovel）上下文压缩时生成检查点摘要的模型，建议选大上下文窗口模型；留空回落部署配置，再回落会话模型。',
+      'settings.compactionRatio': '上下文压缩比例',
+      'settings.compactionRatioHint': '真实上下文用量达到上下文窗口的该比例时触发压缩（0.05–1）；留空跟随部署配置，默认 0.7。数值越低压缩越早。',
+      'settings.compactionRatioInvalid': '压缩比例需在 0.05 到 1 之间。',
       'settings.defaultArchitecture': '新聊天架构',
       'settings.architectureAgent': 'AgentTavern',
       'settings.architectureSt': 'ST',
@@ -13673,6 +13679,11 @@ window.__ModuleLoader__.load({
       // 部署配置（profile patch 的 curatorProvider/Model），再回落会话模型。
       useEffect(() => { if (snapshot.models.status === 'idle') void loadModels().catch(() => {}) }, [])
       const compaction = bootstrap.state.compaction
+      const compactionRatio = typeof compaction?.usageThresholdRatio === 'number' ? compaction.usageThresholdRatio : ''
+      const [ratioDraft, setRatioDraft] = useState(compactionRatio === '' ? '' : String(compactionRatio))
+      useEffect(() => {
+        setRatioDraft(compactionRatio === '' ? '' : String(compactionRatio))
+      }, [compactionRatio])
       const compactionValue = compaction?.curatorProvider && compaction?.curatorModel
         ? `${compaction.curatorProvider}\u0000${compaction.curatorModel}` : ''
       const compactionOptions = []
@@ -13685,14 +13696,36 @@ window.__ModuleLoader__.load({
         }
       }
       const changeCompaction = (next) => {
-        if (next === '') { applyPatch({ compaction: null }); return }
+        const ratio = compactionRatio === '' ? undefined : compactionRatio
+        if (next === '') {
+          applyPatch({ compaction: ratio === undefined ? null : { usageThresholdRatio: ratio } })
+          return
+        }
         const separator = next.indexOf('\u0000')
         applyPatch({
           compaction: {
             curatorProvider: next.slice(0, separator),
             curatorModel: next.slice(separator + 1),
+            ...(ratio === undefined ? {} : { usageThresholdRatio: ratio }),
           },
         })
+      }
+      // 比例即时写回只在失焦/回车发生：逐键提交会在输入 "0.8" 时先写一次 0.8，
+      // 且每次写回都刷新 bootstrap，容易在输入途中把草稿重置。
+      const commitRatio = () => {
+        const raw = ratioDraft.trim()
+        const next = raw === '' ? undefined : Number(raw)
+        if (next !== undefined && (!Number.isFinite(next) || next < 0.05 || next > 1)) {
+          setError(t('settings.compactionRatioInvalid'))
+          setRatioDraft(compactionRatio === '' ? '' : String(compactionRatio))
+          return
+        }
+        const override = { ...(compaction ?? {}) }
+        if (next === undefined) delete override.usageThresholdRatio
+        else override.usageThresholdRatio = next
+        const hasPair = typeof override.curatorProvider === 'string' && override.curatorProvider !== ''
+          && typeof override.curatorModel === 'string' && override.curatorModel !== ''
+        applyPatch({ compaction: hasPair || override.usageThresholdRatio !== undefined ? override : null })
       }
       return h('section', { className: 'dt-settings-band' },
         h('h3', null, t('settings.activeSetup')),
@@ -13725,7 +13758,20 @@ window.__ModuleLoader__.load({
               onChange: (event) => changeCompaction(event.target.value),
             },
               h('option', { key: '', value: '' }, t('settings.compactionModelFollow')),
-              compactionOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label))))),
+              compactionOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label)))),
+          h('label', { className: 'dt-field', title: t('settings.compactionRatioHint') },
+            h('span', { className: 'dt-label' }, t('settings.compactionRatio')),
+            h('input', {
+              type: 'number',
+              min: 0.05,
+              max: 1,
+              step: 0.05,
+              placeholder: '0.7',
+              value: ratioDraft,
+              onChange: (event) => setRatioDraft(event.target.value),
+              onBlur: commitRatio,
+              onKeyDown: (event) => { if (event.key === 'Enter') commitRatio() },
+            }))),
         error ? h('p', { className: 'dt-error' }, error) : null)
     }
 
@@ -22750,7 +22796,7 @@ window.__ModuleLoader__.load({
         /* 正则按来源分区（2026-10-23 用户需求）：段头一行放来源名、当前标记、
            条数与清空按钮；窄屏允许换行，名字独占剩余宽度并省略。 */
         .dt-regex-groups{display:flex;flex-direction:column;gap:14px}.dt-regex-group{display:flex;flex-direction:column;gap:6px}.dt-regex-group-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dt-regex-group-fold{display:flex;align-items:center;gap:6px;flex:1;min-width:0;flex-wrap:wrap;margin:0;padding:2px 4px;border:0;border-radius:6px;color:inherit;background:transparent;cursor:pointer;font:inherit;text-align:left}.dt-regex-group-fold:hover{background:var(--dsw-alias-interactive-bg-hover)}.dt-regex-group-fold:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}.dt-regex-group-fold svg{flex:none;color:var(--dsw-alias-label-tertiary);transform:rotate(-90deg);transition:transform .15s}.dt-regex-group-fold svg.dt-chevron-open{transform:rotate(0)}.dt-regex-group-fold-static{cursor:default}.dt-regex-group-fold-static:hover{background:transparent}.dt-regex-group-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;font-weight:600}.dt-regex-group-active{padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent);color:var(--dsw-alias-state-business-primary);font-size:11px;line-height:16px}.dt-regex-group-inactive{padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary) 14%,transparent);color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}.dt-regex-group-count{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}.dt-regex-group-delete{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;color:var(--dsw-alias-label-tertiary);background:transparent;font-size:11px;line-height:16px;cursor:pointer}.dt-regex-group-delete:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger);color:var(--dsw-alias-state-error-primary)}.dt-regex-group-delete:disabled{opacity:.4;cursor:not-allowed}.dt-regex-group-toggle{min-height:0;gap:0}.dt-regex-group-toggle input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer}.dt-regex-group-toggle input:disabled{cursor:not-allowed;opacity:.4}
-        .dt-field input[type=text],.dt-field input[type=password]{box-sizing:border-box;width:100%;height:36px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);padding:0 10px}.dt-upload:disabled{opacity:.5;cursor:not-allowed}
+        .dt-field input[type=text],.dt-field input[type=password],.dt-field input[type=number]{box-sizing:border-box;width:100%;height:36px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);padding:0 10px;font:inherit;font-size:13px}.dt-upload:disabled{opacity:.5;cursor:not-allowed}
         .dt-backlink{display:flex;padding:2px 0}.dt-backlink>button{color:var(--dsw-alias-label-tertiary);background:transparent;border:0;cursor:pointer;font-size:12px;padding:4px 2px}.dt-backlink>button:hover{color:var(--dsw-alias-label-primary);text-decoration:underline}
         .dt-member-row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.dt-member-row .dt-member-chip>button{display:none}.dt-script-glyph{font-weight:700;font-size:15px;line-height:1}.dt-sidebar-subheading{margin-top:10px}.dt-branch-btn{font-size:13px}
         .dt-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;margin:0 0 12px}.dt-hint-wide{grid-column:1 / -1;margin:0 0 12px}

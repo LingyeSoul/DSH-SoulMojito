@@ -3779,11 +3779,17 @@ function normalizeSessionBindings(value) {
 }
 function normalizeCompactionOverride(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
-  const provider = value.curatorProvider;
-  const model = value.curatorModel;
-  if (typeof provider !== "string" || typeof model !== "string") return void 0;
-  if (provider.trim() === "" || model.trim() === "") return void 0;
-  return { curatorProvider: provider, curatorModel: model };
+  const record = value;
+  const provider = typeof record.curatorProvider === "string" ? record.curatorProvider.trim() : "";
+  const model = typeof record.curatorModel === "string" ? record.curatorModel.trim() : "";
+  const rawRatio = record.usageThresholdRatio;
+  const usageThresholdRatio = typeof rawRatio === "number" && Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio <= 1 ? rawRatio : void 0;
+  const pair = provider !== "" && model !== "";
+  if (!pair && usageThresholdRatio === void 0) return void 0;
+  return {
+    ...pair ? { curatorProvider: provider, curatorModel: model } : {},
+    ...usageThresholdRatio === void 0 ? {} : { usageThresholdRatio }
+  };
 }
 function normalizeStringList2(value) {
   if (!Array.isArray(value)) return [];
@@ -4500,7 +4506,8 @@ var TavernCompactionCurator = class extends BasicCompactionEngine {
       return super.compactIfNeeded(agent, trigger, signal);
     }
     const read = pressureStateOf(this.ctx, agent.session);
-    const decision = usagePressureDecision(read.ok ? read.state : void 0, this.usageThresholdRatio);
+    const ratio = await this.resolveUsageThresholdRatio();
+    const decision = usagePressureDecision(read.ok ? read.state : void 0, ratio);
     if (decision.kind === "block") return null;
     if (decision.kind === "passthrough") {
       this.warnGateUnanchoredOnce(agent.session.id, read.ok ? unanchoredReasonOf(read.state) : read.failure);
@@ -4514,6 +4521,16 @@ var TavernCompactionCurator = class extends BasicCompactionEngine {
       warn(this.ctx, `usage-anchored compaction fallback failed: ${messageOf(error)}`);
       return null;
     }
+  }
+  /** 闸门比例解析：面板运行时覆盖（state.compaction.usageThresholdRatio）>
+   * 部署层 curator 行配置 > 默认 0.7；存储读取失败按未覆盖处理。 */
+  async resolveUsageThresholdRatio() {
+    try {
+      const runtime = (await (await tavernStore()).getState()).compaction?.usageThresholdRatio;
+      if (typeof runtime === "number" && Number.isFinite(runtime) && runtime > 0 && runtime <= 1) return runtime;
+    } catch {
+    }
+    return this.usageThresholdRatio;
   }
   /** 非剧情会话透传宿主默认摘要；剧情会话改用 RP 检查点。 */
   async summarize(input, agent, signal) {

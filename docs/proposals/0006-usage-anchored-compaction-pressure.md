@@ -67,7 +67,8 @@ type PressureDecision =
 compactIfNeeded(agent, trigger, signal):
   trigger ≠ pressure        → super 原样透传（溢出恢复不动）
   读投影 stateOf(session, 'contextPressure')（服务/状态缺失 → undefined）
-  decision = usagePressureDecision(state, usageThresholdRatio)
+  ratio = 面板 state.compaction.usageThresholdRatio > 部署行配置 > 默认 0.7
+  decision = usagePressureDecision(state, ratio)
   block       → return null                     # 真实压力没到，拦掉启发式触发
   passthrough → return super(...)               # 冷启动/降级：宿主原生决策
   delegate    → result = super(…, 'pressure')   # 优先宿主路径：prune + 16% 尾部保留 + 重试循环
@@ -88,7 +89,7 @@ curator 配置行与宿主策略共用 settings.yaml 的 `compaction-basic:` 键
 | `usageThresholdRatio` | curator（新增，默认 0.7，(0,1] 区间，非法值静默丢弃） | 真实用量闸门 |
 | `thresholdRatio` | 宿主（现有） | **语义降级为委托下限**：只要真实闸门开启，估算值超过该下限宿主就会真压。推荐 0.2；不再承担"猜低估系数"职责 |
 | `curatorProvider` / `curatorModel` / `curatorMaxTokens` | curator（现有） | 剧情会话摘要目标；大窗口模型可防"总结请求自身溢出" |
-| **面板运行时覆盖** | TavernStore `state.compaction`（`{curatorProvider, curatorModel}`，2026-09-18 增） | **最高优先级**：Tavern 面板设置区"压缩总结模型"下拉写入，成对非空才生效、空值回落下一层。解析顺序：面板覆盖 > 部署层 curator 行配置 > 会话路由 > agent 选项（`mergeSummarizerTarget`） |
+| **面板运行时覆盖** | TavernStore `state.compaction`（`{curatorProvider?, curatorModel?, usageThresholdRatio?}`，2026-09-18 增、2026-12-02 扩比例） | **最高优先级**：面板“压缩总结模型”成对写入、“上下文压缩比例”独立写入；比例按 `(0,1]` 校验，非法丢弃。目标解析顺序：面板覆盖 > 部署层 curator 行配置 > 会话路由 > agent 选项（`mergeSummarizerTarget`）；闸门比例解析顺序：面板覆盖 > 部署层 `usageThresholdRatio` > 0.7 默认 |
 | `modelPolicies`、`summarizationProvider/Model` 等 | 宿主（现有） | 不变；宿主 policy 的 summarization 仍管非剧情会话 |
 
 ### 4.4 降级与版本漂移
