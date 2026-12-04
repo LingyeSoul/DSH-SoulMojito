@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createTemplateRuntime, type TemplateHost } from '../src/index.js'
-import { evalExpressionSandboxed, renderSandboxed } from '../src/runtime.js'
+import { evalExpressionSandboxed, renderSandboxed, TEMPLATE_EXEC_TIMEOUT_MS } from '../src/runtime.js'
 
 const PROCESS_VERSION = process.version
 
@@ -179,4 +179,40 @@ describe('context-realm 沙箱信封', () => {
     )).rejects.toThrow(/__proto__/)
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
   })
+})
+
+/**
+ * 卡模板是不可信输入：同步死循环不得扣住进程。两条路径都必须在预算内失败——
+ * 纯同步循环（首帧内），以及「先 await 宿主回调、回来再循环」（首帧已结束，
+ * 由 context 的 afterEvaluate 微任务里的 drain 拦住）。
+ */
+describe('execution budget', () => {
+  it('pure synchronous while(true) rejects instead of blocking the event loop', async () => {
+    const started = Date.now()
+    await expect(renderSandboxed('<% while (true) {} %>', {}))
+      .rejects.toThrow(new RegExp(`exceeded the ${TEMPLATE_EXEC_TIMEOUT_MS}ms wall-clock budget`))
+    expect(Date.now() - started).toBeLessThan(TEMPLATE_EXEC_TIMEOUT_MS + 1_500)
+  }, 15_000)
+
+  it('while(true) after an awaited host call is still bounded', async () => {
+    const started = Date.now()
+    await expect(renderSandboxed('<%- await host() %><% while (true) {} %>', {
+      host: async () => {
+        await new Promise((resolve) => { setTimeout(resolve, 30) })
+        return 1
+      },
+    })).rejects.toThrow(/wall-clock budget/)
+    expect(Date.now() - started).toBeLessThan(TEMPLATE_EXEC_TIMEOUT_MS + 1_500)
+  }, 15_000)
+
+  it('evaluated expressions share the same budget', async () => {
+    await expect(evalExpressionSandboxed('(async () => { while (true) {} })()', {}))
+      .rejects.toThrow(/tavern|budget/i)
+  }, 15_000)
+
+  it('normal renders stay unaffected by the budget', async () => {
+    expect(await renderSandboxed('x<%- 1 + 2 %>', {})).toBe('x3')
+    expect(await renderSandboxed('<%- await host() %>', { host: async () => 'ok' })).toBe('ok')
+    expect(TEMPLATE_EXEC_TIMEOUT_MS).toBe(2_000)
+  }, 15_000)
 })

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -15,6 +15,24 @@ describe('bootstrap state slices', () => {
 
   function makeGetRequest(url: string) {
     return { method: 'GET', url, on: () => undefined, destroy: () => {} }
+  }
+
+  function makePostRequest(url: string, body: unknown) {
+    const listeners = new Map<string, (value?: unknown) => void>()
+    return {
+      method: 'POST',
+      url,
+      headers: { 'content-type': 'application/json' },
+      on: (event: string, listener: (value?: unknown) => void) => {
+        listeners.set(event, listener)
+        if (event === 'end') {
+          listeners.get('data')?.(Buffer.from(JSON.stringify(body)))
+          listener()
+        }
+        return undefined
+      },
+      destroy: () => {},
+    }
   }
 
   function makeResponse() {
@@ -34,6 +52,12 @@ describe('bootstrap state slices', () => {
   async function getJson(url: string) {
     const res = makeResponse()
     await apiHandler(makeGetRequest(url), res)
+    return { status: res.statusCode, body: JSON.parse(res.chunks.join('')) as Record<string, unknown> }
+  }
+
+  async function postJson(url: string, body: unknown) {
+    const res = makeResponse()
+    await apiHandler(makePostRequest(url, body), res)
     return { status: res.statusCode, body: JSON.parse(res.chunks.join('')) as Record<string, unknown> }
   }
 
@@ -61,9 +85,10 @@ describe('bootstrap state slices', () => {
 
     await store.patchState({
       activeCharacter: 'ExampleCard',
-      // Unowned (global) script: bootstrap's `ensureRegexScriptOwners` prunes
-      // card-owned scripts whose card no longer exists, so a fixture script with
-      // an owner would be gone before the slice is read.
+      // Unowned (global) script: the ownership migration (`ensureRegexScriptOwners`)
+      // prunes card-owned scripts whose card no longer exists, so a fixture script
+      // with an owner would be gone before the slice is read. The migration now
+      // runs from POST bootstrap/init, never from the GET payload.
       regexScripts: [
         { id: 'rx-1', scriptName: 'strip', findRegex: 'x', replaceString: 'y', trimStrings: [], placement: [2], disabled: false, markdownOnly: false, promptOnly: false, runOnEdit: false, substituteRegex: false, minDepth: null, maxDepth: null },
       ],
@@ -74,6 +99,30 @@ describe('bootstrap state slices', () => {
   afterAll(() => {
     delete process.env.DSH_HOME
     rmSync(home, { recursive: true, force: true })
+  })
+
+  it('GET bootstrap is read-only: no workspace dirs and no ownership migration', async () => {
+    const boot = await getJson('/api/dsh-soulmojito/bootstrap')
+    expect(boot.status).toBe(200)
+    // Workspace paths are projected; creating the directories is POST-only.
+    expect(boot.body.internalWorkspace).toMatchObject({ path: join(home, 'soulmojito', 'workspace') })
+    expect(existsSync(join(home, 'soulmojito', 'workspace'))).toBe(false)
+    expect(existsSync(join(home, 'soulmojito', 'workbench'))).toBe(false)
+    // The ownership tables stay absent until the init POST runs the migration.
+    expect((await store.getState()).regexScriptOwners).toBeUndefined()
+  })
+
+  it('POST bootstrap/init owns the workspace creation and the ownership migration', async () => {
+    const init = await postJson('/api/dsh-soulmojito/bootstrap/init', {})
+    expect(init.status).toBe(200)
+    expect(init.body).toMatchObject({
+      ok: true,
+      internalWorkspace: { path: join(home, 'soulmojito', 'workspace'), title: 'Tavern (internal)' },
+      workbenchWorkspace: { path: join(home, 'soulmojito', 'workbench'), title: 'Tavern Workbench (internal)' },
+    })
+    expect(existsSync(join(home, 'soulmojito', 'workspace'))).toBe(true)
+    expect(existsSync(join(home, 'soulmojito', 'workbench'))).toBe(true)
+    expect((await store.getState()).regexScriptOwners).toEqual({})
   })
 
   it('bootstrap carries the light state and advertises the sliced keys', async () => {

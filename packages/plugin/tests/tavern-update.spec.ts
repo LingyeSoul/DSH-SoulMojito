@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -700,6 +700,34 @@ describe('落地工具', () => {
     expect(() => copyShippedFiles(source, target)).toThrow(/package\.json is missing/)
     writeFileSync(join(source, 'package.json'), '{"files":"index.mjs"}')
     expect(() => copyShippedFiles(source, target)).toThrow(/no usable 'files'/)
+  })
+
+  it('copyShippedFiles 拒绝越出插件目录的 files 条目，且不写出任何文件', () => {
+    const parent = tempDir('tavern-escape-')
+    const source = join(parent, 'packages', 'plugin')
+    const target = join(parent, 'installed')
+    mkdirSync(source, { recursive: true })
+    mkdirSync(target, { recursive: true })
+    // A hostile (or broken) manifest: the entry resolves outside pluginDir.
+    writeFileSync(join(source, 'package.json'), JSON.stringify({ files: ['../../package.json'] }))
+    expect(() => copyShippedFiles(source, target)).toThrow(/refusing shipped entry '\.\.\/\.\.\/package\.json'/)
+    expect(existsSync(join(parent, 'package.json'))).toBe(false)
+  })
+
+  it('copyShippedFiles 拒绝绝对路径、盘符、反斜杠与空段', () => {
+    const cases: Array<[string, RegExp]> = [
+      ['/etc/passwd', /absolute path/],
+      ['C:/windows/system32', /drive-qualified path/],
+      ['client\\index.js', /backslashes are not valid separators/],
+      ['client//index.js', /empty or '\.' path segment/],
+      ['', /empty path after stripping/],
+    ]
+    for (const [entry, expected] of cases) {
+      const source = tempDir('tavern-src-')
+      const target = tempDir('tavern-dst-')
+      writeFileSync(join(source, 'package.json'), JSON.stringify({ files: [entry] }))
+      expect(() => copyShippedFiles(source, target)).toThrow(expected)
+    }
   })
 
   it('readInstalledStamp 读 version.json，缺失时退回 package.json 与 spec', () => {

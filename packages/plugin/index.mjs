@@ -2683,6 +2683,14 @@ function safeFileName(name2) {
   if (cleaned === "." || cleaned === "..") throw new Error(`invalid file name '${name2}'`);
   return cleaned.length > 0 ? cleaned.slice(0, 120) : "_unnamed";
 }
+function assertNewFileName(name2, label) {
+  const stem = safeFileName(name2);
+  const reason = stem !== name2 ? 'it must be 1-120 characters, must not contain \\ / : * ? " < > | or control characters, and must not start or end with a space' : name2.endsWith(".") ? "it must not end with a dot" : void 0;
+  if (reason !== void 0) {
+    throw new Error(`${label} '${name2}' is not a safe file name: ${reason}`);
+  }
+  return stem;
+}
 function parseChatWorldsFile(file, bytes) {
   let parsed;
   try {
@@ -3153,12 +3161,13 @@ var init_store = __esm({
           bytes = jsonBytes(encodeCharacterCardJson(card));
           kind = "json";
         }
+        const stem = safeFileName(card.data.name);
+        await this.assertStemFree(stem, card.data.name, "character name", async (target) => (await this.getCharacter(target))?.card.data.name);
         const importedWorld = await this.materializeEmbeddedBook(card);
         const importedRegex = await this.importEmbeddedRegex(card);
         if (importedWorld !== void 0) {
           bytes = kind === "png" ? encodeCharacterCardPng(card, bytes) : kind === "charx" ? encodeCharx(card, charxAssets) : jsonBytes(encodeCharacterCardJson(card));
         }
-        const stem = safeFileName(card.data.name);
         const fileName = `${stem}.${kind}`;
         await this.writeAtomic(path.join(this.root, "characters", fileName), bytes);
         await Promise.all(["png", "json", "charx"].filter((other6) => other6 !== kind).map((other6) => fs2.rm(path.join(this.root, "characters", `${stem}.${other6}`), { force: true })));
@@ -3278,6 +3287,7 @@ var init_store = __esm({
         }
         const nextStem = safeFileName(card.data.name);
         const currentStem = safeFileName(name2);
+        if (card.data.name !== current.card.data.name) assertNewFileName(card.data.name, "character name");
         const collision = await this.getCharacter(card.data.name);
         if (collision !== void 0 && nextStem !== currentStem) {
           throw new Error(`character '${card.data.name}' already exists`);
@@ -3390,8 +3400,10 @@ var init_store = __esm({
       }
       /* ----------------------------- 世界书 ----------------------------- */
       async putWorld(book) {
+        const stem = safeFileName(book.name);
+        await this.assertStemFree(stem, book.name, "world name", (target) => this.recordedJsonName(path.join(this.root, "worlds", `${target}.json`)));
         await this.writeAtomic(
-          path.join(this.root, "worlds", `${safeFileName(book.name)}.json`),
+          path.join(this.root, "worlds", `${stem}.json`),
           jsonBytes(serializeWorldInfoFile(book))
         );
       }
@@ -3698,8 +3710,10 @@ var init_store = __esm({
       }
       /* ------------------------------ 群组 ------------------------------ */
       async putGroup(group2) {
+        const stem = safeFileName(group2.name);
+        await this.assertStemFree(stem, group2.name, "group name", (target) => this.recordedJsonName(path.join(this.root, "groups", `${target}.json`)));
         await this.writeAtomic(
-          path.join(this.root, "groups", `${safeFileName(group2.name)}.json`),
+          path.join(this.root, "groups", `${stem}.json`),
           jsonBytes(serializeGroupFile(group2))
         );
       }
@@ -3718,7 +3732,9 @@ var init_store = __esm({
       /* ------------------------------ 预设 ------------------------------ */
       /** 预设按原样 JSON 存取（含采样参数与 prompts/prompt_order 全量）。 */
       async putPreset(name2, preset) {
-        await this.writeAtomic(path.join(this.root, "presets", `${safeFileName(name2)}.json`), jsonBytes(preset));
+        const stem = safeFileName(name2);
+        await this.assertStemFree(stem, name2, "preset name", (target) => this.recordedJsonName(path.join(this.root, "presets", `${target}.json`)));
+        await this.writeAtomic(path.join(this.root, "presets", `${stem}.json`), jsonBytes(preset));
       }
       /**
        * 导入预设：原样落盘后把 `extensions.regex_scripts`（ST preset-scoped regex
@@ -3760,9 +3776,11 @@ var init_store = __esm({
       }
       /* ----------------------------- persona ----------------------------- */
       async putPersona(persona, avatar) {
-        await this.writeAtomic(path.join(this.root, "personas", `${safeFileName(persona.name)}.json`), jsonBytes(persona));
+        const stem = safeFileName(persona.name);
+        await this.assertStemFree(stem, persona.name, "persona name", (target) => this.recordedJsonName(path.join(this.root, "personas", `${target}.json`)));
+        await this.writeAtomic(path.join(this.root, "personas", `${stem}.json`), jsonBytes(persona));
         if (avatar !== void 0) {
-          await this.writeAtomic(path.join(this.root, "personas", "avatars", `${safeFileName(persona.name)}.png`), avatar);
+          await this.writeAtomic(path.join(this.root, "personas", "avatars", `${stem}.png`), avatar);
         }
       }
       /**
@@ -4453,6 +4471,43 @@ var init_store = __esm({
           if (cause.code === "ENOENT") return [];
           throw cause;
         }
+      }
+      /**
+       * A write may proceed only when no OTHER entry already owns the sanitised stem.
+       *
+       * `safeFileName` folds distinct display names onto one file (`a/b` and `a_b`),
+       * so an unchecked write can silently replace another entity. Imports keep
+       * working — rewriting a name stays allowed and a repeated import of the same
+       * name is still an overwrite — but a write onto a file whose recorded display
+       * name is different is refused. `ownerNameOf` returns the name persisted inside
+       * the occupying entry, or undefined when the format records none or the file is
+       * absent; undefined keeps the pre-existing ST overwrite because a collision
+       * cannot be proven then.
+       */
+      async assertStemFree(stem, name2, label, ownerNameOf) {
+        const owner = await ownerNameOf(stem);
+        if (owner === void 0 || owner === name2 || safeFileName(owner) !== stem) return;
+        throw new Error(
+          `${label} '${name2}' collides with existing entry '${owner}': both names sanitise to the file name '${stem}'`
+        );
+      }
+      /**
+       * Display name recorded at the top level of a JSON entry file (groups,
+       * personas, and world/preset files that carry one). Missing or unreadable files
+       * return undefined; the write itself surfaces any corruption that matters.
+       */
+      async recordedJsonName(file) {
+        const bytes = await this.tryRead(file);
+        if (bytes === void 0) return void 0;
+        let parsed;
+        try {
+          parsed = JSON.parse(Buffer.from(bytes).toString("utf8"));
+        } catch {
+          return void 0;
+        }
+        if (typeof parsed !== "object" || parsed === null || !("name" in parsed)) return void 0;
+        const name2 = parsed.name;
+        return typeof name2 === "string" ? name2 : void 0;
       }
       async tryRead(file) {
         try {
@@ -8560,8 +8615,8 @@ ${tail}`;
           throw new NovelStorageCorruptionError({ novelId, path: assetPath, detail: `asset object is not valid JSON: ${cause.message}` });
         }
       }
-      async readImmutableJson(novelId, relativePath, label) {
-        const filePath = path6.join(this.novelDir(novelId), relativePath);
+      async readImmutableJson(novelId, relativePath2, label) {
+        const filePath = path6.join(this.novelDir(novelId), relativePath2);
         const raw = await tryReadText(filePath);
         if (raw === void 0) {
           throw new NovelStorageCorruptionError({ novelId, path: filePath, detail: `${label} is missing` });
@@ -12308,6 +12363,116 @@ var init_api = __esm({
   }
 });
 
+// packages/tavern-template/src/execution-budget.ts
+import vm from "node:vm";
+function isVmTimeout(error) {
+  if (error === null || typeof error !== "object" || !("code" in error)) return false;
+  return error.code === "ERR_SCRIPT_EXECUTION_TIMEOUT";
+}
+async function runFactoryBounded(context, factory, env, detail) {
+  let resolveSettled = () => {
+  };
+  const settled = new Promise((resolve11) => {
+    resolveSettled = resolve11;
+  });
+  let signalled = false;
+  const outcome = {
+    done: false,
+    ok: false,
+    value: void 0,
+    error: void 0
+  };
+  context[TEMPLATE_JOB_KEY] = factory;
+  context[TEMPLATE_ENV_KEY] = env;
+  Object.defineProperty(context, TEMPLATE_REPORT_KEY, {
+    value: (ok, value, error) => {
+      if (outcome.done) return;
+      outcome.done = true;
+      outcome.ok = ok === 1;
+      outcome.value = value;
+      outcome.error = error;
+      if (!signalled) {
+        signalled = true;
+        resolveSettled();
+      }
+    },
+    writable: true,
+    enumerable: false,
+    configurable: true
+  });
+  const deadline = Date.now() + TEMPLATE_EXEC_TIMEOUT_MS;
+  const expire = (reason) => new TemplateExecutionTimeoutError(TEMPLATE_EXEC_TIMEOUT_MS, `${detail}; ${reason}`);
+  const runSpan = (script, budget) => {
+    try {
+      script.runInContext(context, { timeout: budget });
+    } catch (error) {
+      if (isVmTimeout(error)) throw expire("the template kept running past the deadline");
+      throw error;
+    }
+  };
+  runSpan(SETTLE_DRIVER, deadline - Date.now());
+  for (let round = 0; !outcome.done; round += 1) {
+    if (round >= MAX_RENDER_CONTINUATIONS) throw expire("the template never settled");
+    if (deadline - Date.now() <= 0) throw expire("the template was still waiting on the host");
+    await Promise.race([settled, new Promise((resolve11) => {
+      setImmediate(resolve11);
+    })]);
+    const left = deadline - Date.now();
+    if (left <= 0) throw expire("the template was still waiting on the host");
+    runSpan(DRAIN_SCRIPT, left);
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+}
+var TEMPLATE_EXEC_TIMEOUT_MS, MAX_RENDER_CONTINUATIONS, TemplateExecutionTimeoutError, SETTLE_DRIVER_SOURCE, SETTLE_DRIVER, DRAIN_SCRIPT, TEMPLATE_JOB_KEY, TEMPLATE_ENV_KEY, TEMPLATE_REPORT_KEY;
+var init_execution_budget = __esm({
+  "packages/tavern-template/src/execution-budget.ts"() {
+    "use strict";
+    TEMPLATE_EXEC_TIMEOUT_MS = 2e3;
+    MAX_RENDER_CONTINUATIONS = 1e4;
+    TemplateExecutionTimeoutError = class extends Error {
+      limitMs;
+      constructor(limitMs, detail) {
+        super(`template execution exceeded the ${limitMs}ms wall-clock budget (${detail})`);
+        this.name = "TemplateExecutionTimeoutError";
+        this.limitMs = limitMs;
+      }
+    };
+    SETTLE_DRIVER_SOURCE = `(function () {
+  var job = __dshTemplateJob
+  var env = __dshTemplateEnv
+  var report = __dshTemplateReport
+  delete __dshTemplateJob
+  delete __dshTemplateEnv
+  delete __dshTemplateReport
+  var settled = false
+  function finish(ok, value, error) {
+    if (settled) return
+    settled = true
+    report(ok ? 1 : 0, value, error)
+  }
+  try {
+    var result = job(env)
+    if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof result.then === 'function') {
+      result.then(
+        function (value) { finish(1, value, null) },
+        function (error) { finish(0, null, error) },
+      )
+    } else {
+      finish(1, result, null)
+    }
+  } catch (error) {
+    finish(0, null, error)
+  }
+})()`;
+    SETTLE_DRIVER = new vm.Script(SETTLE_DRIVER_SOURCE, { filename: "tavern-template-driver.js" });
+    DRAIN_SCRIPT = new vm.Script("void 0", { filename: "tavern-template-drain.js" });
+    TEMPLATE_JOB_KEY = "__dshTemplateJob";
+    TEMPLATE_ENV_KEY = "__dshTemplateEnv";
+    TEMPLATE_REPORT_KEY = "__dshTemplateReport";
+  }
+});
+
 // packages/tavern-template/src/syntax.ts
 function tokenize2(source) {
   const tokens = [];
@@ -12962,7 +13127,7 @@ var init_sandbox_bootstrap = __esm({
 });
 
 // packages/tavern-template/src/runtime.ts
-import vm from "node:vm";
+import vm2 from "node:vm";
 function protectBlocks(source) {
   if (typeof source !== "string") throw new TypeError("template source must be a string");
   return source.replace(/<#escape-ejs>([\s\S]*?)<#\/escape-ejs>/g, (_m, inner) => `<#escape-ejs>${inner.replace(/<%/g, "<%%").replace(/%>/g, "%%>")}<#/escape-ejs>`).replace(/<(thinking|think|reasoning)>([\s\S]*?)<\/\1>/g, (m, tag, inner) => inner.includes("<%") ? `<${tag}>${inner.replace(/<%/g, "<%%").replace(/%>/g, "%%>")}</${tag}>` : m);
@@ -12974,7 +13139,7 @@ function compile(source) {
   const wrapper = `(async function (__env) { with (__env) {
 ${body}
 } })`;
-  const script = new vm.Script(wrapper, { filename: "tavern-template.ejs" });
+  const script = new vm2.Script(wrapper, { filename: "tavern-template.ejs" });
   if (compileCache.size >= COMPILE_CACHE_MAX) {
     const oldest = compileCache.keys().next().value;
     if (oldest !== void 0) compileCache.delete(oldest);
@@ -13379,7 +13544,7 @@ function createHostEnvelope(env) {
   return { descriptorJson: JSON.stringify(wire), state };
 }
 function createSandboxRealm(env) {
-  const context = vm.createContext(/* @__PURE__ */ Object.create(null));
+  const context = vm2.createContext(/* @__PURE__ */ Object.create(null), { microtaskMode: "afterEvaluate" });
   const bootstrap = BOOTSTRAP_SCRIPT.runInContext(context);
   const envelope = createHostEnvelope(env);
   const dispatch = createHostDispatch(envelope.state);
@@ -13407,10 +13572,11 @@ async function renderSandboxed(source, env, options = {}) {
   try {
     const entry = compile(protectBlocks(source));
     const realm = createSandboxRealm(env);
-    const factory = entry.script.runInContext(realm.context);
-    const result = await factory(realm.env);
+    const factory = entry.script.runInContext(realm.context, { timeout: TEMPLATE_EXEC_TIMEOUT_MS });
+    const result = await runFactoryBounded(realm.context, factory, realm.env, "template render");
     return typeof result === "string" ? result : String(result);
   } catch (err2) {
+    if (err2 instanceof TemplateExecutionTimeoutError) throw err2;
     const where = options.where ? ` (${options.where})` : "";
     throw new Error(`template execution failed${where}: ${describeThrown(err2)}`);
   }
@@ -13418,10 +13584,10 @@ async function renderSandboxed(source, env, options = {}) {
 async function evalExpressionSandboxed(expression, env) {
   if (typeof expression !== "string") throw new TypeError("template expression must be a string");
   const wrapper = `(async function (__env) { with (__env) { return await (${expression}); } })`;
-  const script = new vm.Script(wrapper, { filename: "tavern-template-expr.ejs" });
+  const script = new vm2.Script(wrapper, { filename: "tavern-template-expr.ejs" });
   const realm = createSandboxRealm(env);
-  const factory = script.runInContext(realm.context);
-  const result = await factory(realm.env);
+  const factory = script.runInContext(realm.context, { timeout: TEMPLATE_EXEC_TIMEOUT_MS });
+  const result = await runFactoryBounded(realm.context, factory, realm.env, "template expression");
   if (typeof result === "function") {
     throw new TypeError("template expression returned a function; functions cannot cross the template sandbox boundary");
   }
@@ -13438,8 +13604,10 @@ var compileCache, COMPILE_CACHE_MAX, CONTEXT_FUNCTIONS, UNSUPPORTED_OBJECT_TAGS,
 var init_runtime = __esm({
   "packages/tavern-template/src/runtime.ts"() {
     "use strict";
+    init_execution_budget();
     init_syntax();
     init_sandbox_bootstrap();
+    init_execution_budget();
     compileCache = /* @__PURE__ */ new Map();
     COMPILE_CACHE_MAX = 256;
     CONTEXT_FUNCTIONS = /* @__PURE__ */ new WeakSet();
@@ -13453,7 +13621,7 @@ var init_runtime = __esm({
       "[object SharedArrayBuffer]",
       "[object DataView]"
     ]);
-    BOOTSTRAP_SCRIPT = new vm.Script(BOOTSTRAP_SOURCE, { filename: "tavern-template-bootstrap.js" });
+    BOOTSTRAP_SCRIPT = new vm2.Script(BOOTSTRAP_SOURCE, { filename: "tavern-template-bootstrap.js" });
   }
 });
 
@@ -16233,7 +16401,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("e855436") : void 0;
+  const commit = true ? normalizeCommit("024b2de") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
@@ -17836,19 +18004,24 @@ function modHeightReporterScript() {
   setTimeout(measure, 0);
 })();`;
 }
+function injectCspHeader(documentText, meta, scripts) {
+  const doctype = DOCTYPE_PREFIX.exec(documentText);
+  if (doctype === null) return `${meta}${scripts}${documentText}`;
+  const rest = documentText.slice(doctype[0].length);
+  return `${doctype[1]}${meta}${scripts}${rest}`;
+}
 function renderModHtmlDocument(document, csp) {
   const rewritten = rewriteViewportUnits(String(document ?? ""));
   const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttribute(csp)}">`;
   const scripts = `<script>${modConsoleReporterScript()}</script><script>${modViewportScript()}</script><script>${modHeightReporterScript()}</script>`;
-  const headMatch = /<head(?:\s[^>]*)?>/i.exec(rewritten);
-  if (headMatch !== null) {
-    const at = headMatch.index + headMatch[0].length;
-    return `${rewritten.slice(0, at)}${meta}${scripts}${rewritten.slice(at)}`;
+  if (/<html(?:\s[^>]*)?>/i.test(rewritten) || /<head(?:\s[^>]*)?>/i.test(rewritten) || /<body(?:\s[^>]*)?>/i.test(rewritten)) {
+    return injectCspHeader(rewritten, meta, scripts);
   }
-  if (/<html(?:\s[^>]*)?>/i.test(rewritten)) {
-    return rewritten.replace(/<html(?:\s[^>]*)?>/i, (tag) => `${tag}<head>${meta}${scripts}</head>`);
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${meta}${scripts}</head><body>${rewritten}</body></html>`;
+  return injectCspHeader(
+    `<!doctype html><html><head><meta charset="utf-8"></head><body>${rewritten}</body></html>`,
+    meta,
+    scripts
+  );
 }
 function readModRequestBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve11, reject2) => {
@@ -17873,7 +18046,7 @@ function readModRequestBody(req, maxBytes = 2 * 1024 * 1024) {
     req.on("error", reject2);
   });
 }
-var MOD_HTTP_METHODS, RESERVED_MOD_SUBROUTE_POST_PATHS, MOD_HTML_DEFAULT_CSP, SEGMENT_PATTERN, MOD_LOG_MESSAGE, MOD_LOG_TEXT_LIMIT, MOD_VIEWPORT_MESSAGE, MOD_VIEWPORT_CSS_VAR, VIEWPORT_UNIT_PATTERN, VIEWPORT_VAR_REFERENCE;
+var MOD_HTTP_METHODS, RESERVED_MOD_SUBROUTE_POST_PATHS, MOD_HTML_DEFAULT_CSP, SEGMENT_PATTERN, MOD_LOG_MESSAGE, MOD_LOG_TEXT_LIMIT, MOD_VIEWPORT_MESSAGE, MOD_VIEWPORT_CSS_VAR, VIEWPORT_UNIT_PATTERN, VIEWPORT_VAR_REFERENCE, DOCTYPE_PREFIX;
 var init_http = __esm({
   "packages/plugin/src/mods/http.ts"() {
     "use strict";
@@ -17899,6 +18072,7 @@ var init_http = __esm({
     MOD_VIEWPORT_CSS_VAR = "--dt-viewport-height";
     VIEWPORT_UNIT_PATTERN = /(?<![-\w])100(?:d|s|l)?vh(?![\w-])/gi;
     VIEWPORT_VAR_REFERENCE = `var(${MOD_VIEWPORT_CSS_VAR}, 100vh)`;
+    DOCTYPE_PREFIX = /^\s*(<!doctype[^>]*>)/i;
   }
 });
 
@@ -19783,7 +19957,32 @@ var init_shared_stores = __esm({
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync as existsSync2, mkdirSync, mkdtempSync as mkdtempSync2, readdirSync as readdirSync2, readFileSync as readFileSync3, renameSync, rmSync as rmSync2, statSync, writeFileSync } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
-import { dirname as dirname8, join as join13 } from "node:path";
+import { dirname as dirname8, isAbsolute as isAbsolute2, join as join13, relative as relativePath } from "node:path";
+function assertShippedEntry(entry) {
+  const normalized = entry.replace(/^\.\//, "");
+  if (normalized === "") {
+    throw new Error(`refusing shipped entry '${entry}': empty path after stripping './'`);
+  }
+  if (entry.includes("\\")) {
+    throw new Error(`refusing shipped entry '${entry}': backslashes are not valid separators`);
+  }
+  if (normalized.startsWith("/")) {
+    throw new Error(`refusing shipped entry '${entry}': absolute path`);
+  }
+  if (/^[A-Za-z]:/.test(normalized)) {
+    throw new Error(`refusing shipped entry '${entry}': drive-qualified path`);
+  }
+  const segments = normalized.split("/");
+  for (const segment of segments) {
+    if (segment === "..") {
+      throw new Error(`refusing shipped entry '${entry}': '..' escapes the plugin directory`);
+    }
+    if (segment === "" || segment === ".") {
+      throw new Error(`refusing shipped entry '${entry}': empty or '.' path segment`);
+    }
+  }
+  return normalized;
+}
 function shippedEntries(sourceDir) {
   const manifest10 = join13(sourceDir, "package.json");
   if (!existsSync2(manifest10)) throw new Error("packages/plugin/package.json is missing from the checkout");
@@ -19791,7 +19990,13 @@ function shippedEntries(sourceDir) {
   if (!Array.isArray(files) || files.length === 0 || !files.every((entry) => typeof entry === "string")) {
     throw new Error("packages/plugin/package.json has no usable 'files' array");
   }
-  return [.../* @__PURE__ */ new Set(["package.json", ...files.map((entry) => entry.replace(/^\.\//, ""))])];
+  return [...new Set(["package.json", ...files].map((entry) => assertShippedEntry(entry)))];
+}
+function assertDestinationInside(targetDir, to, entry) {
+  const relative4 = relativePath(targetDir, to);
+  if (relative4 === "" || relative4.startsWith("..") || isAbsolute2(relative4)) {
+    throw new Error(`refusing to write shipped entry '${entry}' outside the plugin directory (resolved '${relative4}')`);
+  }
 }
 function atomicTempPath(target) {
   atomicTempSequence += 1;
@@ -20121,13 +20326,16 @@ function copyShippedFiles(sourceDir, targetDir) {
     const stat3 = statSyncSafe(from);
     if (stat3 === null) continue;
     if (!stat3.isDirectory()) {
-      replaceFileAtomic(from, join13(targetDir, entry));
+      const to = join13(targetDir, entry);
+      assertDestinationInside(targetDir, to, entry);
+      replaceFileAtomic(from, to);
       copied.push(entry);
       continue;
     }
     for (const file of listFiles(from)) {
       const relative4 = file.slice(from.length + 1);
       const to = join13(targetDir, entry, relative4);
+      assertDestinationInside(targetDir, to, `${entry}/${relative4.replaceAll("\\", "/")}`);
       mkdirSync(dirname8(to), { recursive: true });
       writeFileAtomic(to, readFileSync3(file));
       copied.push(`${entry}/${relative4.replaceAll("\\", "/")}`);
@@ -41355,9 +41563,17 @@ function directoryNameOf(directory) {
   return parts.at(-1) ?? directory;
 }
 function staticViewCheck(viewHtml10) {
-  if (/src\s*=\s*["']https?:/i.test(viewHtml10)) return "\u5305\u542B\u5916\u94FE script/\u8D44\u6E90\uFF08\u5FC5\u987B\u81EA\u5305\u542B\uFF09";
-  if (/href\s*=\s*["']https?:/i.test(viewHtml10)) return "\u5305\u542B\u5916\u94FE\u6837\u5F0F/\u94FE\u63A5\uFF08\u5FC5\u987B\u81EA\u5305\u542B\uFF09";
+  if (/src\s*=\s*["']?https?:/i.test(viewHtml10)) return "\u5305\u542B\u5916\u94FE script/\u8D44\u6E90\uFF08\u5FC5\u987B\u81EA\u5305\u542B\uFF09";
+  if (/href\s*=\s*["']?https?:/i.test(viewHtml10)) return "\u5305\u542B\u5916\u94FE\u6837\u5F0F/\u94FE\u63A5\uFF08\u5FC5\u987B\u81EA\u5305\u542B\uFF09";
+  if (/(?:src|href)\s*=\s*["']?\/\//i.test(viewHtml10)) return "\u5305\u542B\u534F\u8BAE\u76F8\u5BF9\u5916\u94FE\u8D44\u6E90\uFF08\u5FC5\u987B\u81EA\u5305\u542B\uFF09";
   if (viewHtml10.includes("fetch(")) return "\u5305\u542B fetch \u7F51\u7EDC\u8C03\u7528\uFF08connect-src 'none' \u7EAA\u5F8B\uFF09";
+  if (/<meta\b[^>]*http-equiv\s*=\s*["']?refresh/i.test(viewHtml10)) return "\u5305\u542B meta refresh \u81EA\u5BFC\u822A\uFF08\u6C99\u7BB1\u53EA\u80FD\u539F\u5730\u6E32\u67D3\uFF09";
+  if (/<\w+[^>]*\ssrcdoc\s*=/i.test(viewHtml10)) return "\u5305\u542B srcdoc \u5185\u8054\u6587\u6863\uFF08\u5FC5\u987B\u81EA\u5305\u542B\u4E14\u4E0D\u5D4C\u5957\uFF09";
+  if (/<[a-z][^>]*\son[a-z]+\s*=/i.test(viewHtml10)) return "\u5305\u542B\u5185\u8054\u4E8B\u4EF6\u5904\u7406\u5668\uFF08\u811A\u672C\u5FC5\u987B\u8D70 CSP \u8986\u76D6\u7684 <script>\uFF09";
+  if (/(?:\bwindow\s*\.\s*)?\blocation\s*=(?!\s*=)/.test(viewHtml10)) return "\u5305\u542B location \u8D4B\u503C\u81EA\u5BFC\u822A\uFF08\u6C99\u7BB1\u53EA\u80FD\u539F\u5730\u6E32\u67D3\uFF09";
+  if (/\blocation\s*\.\s*(?:href|hash|pathname|search)\s*=(?!\s*=)/.test(viewHtml10)) return "\u5305\u542B location \u5C5E\u6027\u8D4B\u503C\u81EA\u5BFC\u822A\uFF08\u6C99\u7BB1\u53EA\u80FD\u539F\u5730\u6E32\u67D3\uFF09";
+  if (/\blocation\s*\.\s*(?:assign|replace|reload)\s*\(/.test(viewHtml10)) return "\u5305\u542B location \u65B9\u6CD5\u81EA\u5BFC\u822A\uFF08\u6C99\u7BB1\u53EA\u80FD\u539F\u5730\u6E32\u67D3\uFF09";
+  if (/javascript\s*:/i.test(viewHtml10)) return "\u5305\u542B javascript: \u94FE\u63A5\uFF08\u811A\u672C\u5FC5\u987B\u8D70 CSP \u8986\u76D6\u7684 <script>\uFF09";
   return void 0;
 }
 function decodeZipBase64(zipBase64) {
@@ -41950,7 +42166,7 @@ async function wakeAgentOnHumanMove(host, session) {
 }
 
 // packages/plugin/src/im/tools.ts
-import { isAbsolute as isAbsolute2 } from "node:path";
+import { isAbsolute as isAbsolute3 } from "node:path";
 
 // packages/plugin/src/tool-args.ts
 function stringArg(value) {
@@ -42282,7 +42498,7 @@ function mediaOf(args) {
       throw new Error("mediaPath must be a non-empty absolute path");
     }
     const localPath = pathValue.trim();
-    if (!isAbsolute2(localPath)) {
+    if (!isAbsolute3(localPath)) {
       throw new Error(`mediaPath '${localPath}' is not absolute; pass a full path (the attachment summary prints one)`);
     }
     return { kind, localPath, ...name2 === void 0 ? {} : { name: name2 } };
@@ -42695,6 +42911,7 @@ init_io();
 // packages/plugin/src/games/http.ts
 init_public_error();
 init_http();
+init_http();
 var GAMES_INSTALL_BODY_MAX_BYTES = 8 * 1024 * 1024;
 function isGamesRoute(route) {
   return route === "games" || route.startsWith("games/");
@@ -42718,6 +42935,7 @@ function sendHtml(res, document) {
   res.setHeader("content-type", "text/html; charset=utf-8");
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("content-security-policy", MOD_HTML_DEFAULT_CSP);
   res.end(document);
 }
 function sendError(res, cause) {
@@ -45794,9 +46012,9 @@ async function generate(ctx, req, res, db) {
     res.end();
   } catch (error) {
     if (!res.writableEnded) {
-      const message = error instanceof Error ? error.message : String(error);
-      const code = isChatRevisionConflict(error) ? error.code : void 0;
-      write({ type: "error", message, code });
+      const failure = publicError(error, { operation: "st-generation", logger: ctx.logger });
+      const code = isChatRevisionConflict(error) ? error.code : failure.code;
+      write({ type: "error", message: failure.message, code });
       res.end();
     }
   } finally {
@@ -46816,30 +47034,62 @@ async function handleTavernScriptRoute(ctx, req, res, db) {
 }
 
 // packages/plugin/src/http/domain-routes.ts
+init_src();
 init_runtime2();
+init_errors();
 init_io();
-async function handleAvatarRoute(db, res, route) {
-  const name2 = decodeURIComponent(route.slice("avatar/".length));
-  const found = await db.getCharacter(name2);
-  if (found) {
-    return serveCharacterAvatar(res, db, name2, found);
+function decodeExactNameSegment(raw) {
+  let name2;
+  try {
+    name2 = decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(400, "invalid path segment");
   }
-  const group2 = await db.getGroup(name2);
-  if (group2) {
-    const enabled = group2.members.filter((member) => !group2.disabledMembers.includes(member));
-    for (const member of enabled.length > 0 ? enabled : group2.members) {
+  let stem;
+  try {
+    stem = safeFileName(name2);
+  } catch {
+    throw new HttpError(404, "not found");
+  }
+  if (stem !== name2) throw new HttpError(404, "not found");
+  return name2;
+}
+async function handleAvatarRoute(db, res, route) {
+  const requested = decodeExactNameSegment(route.slice("avatar/".length));
+  const found = await resolveByDisplayName(db, requested);
+  if (found !== void 0) {
+    return serveCharacterAvatar(res, db, found.name, found.file);
+  }
+  const group2 = await resolveGroupByDisplayName(db, requested);
+  if (group2 !== void 0) {
+    const enabled = group2.group.members.filter((member) => !group2.group.disabledMembers.includes(member));
+    for (const member of enabled.length > 0 ? enabled : group2.group.members) {
       const memberFile = await db.getCharacter(member);
       if (memberFile) return serveCharacterAvatar(res, db, member, memberFile);
     }
-    return sendAvatarFallback(res, name2);
+    return sendAvatarFallback(res, group2.name);
   }
   return sendJson(res, 404, { ok: false, message: "character avatar not found" });
 }
 async function handleCharacterReadRoute(db, res, route) {
-  const name2 = decodeURIComponent(route.slice("character/".length));
-  const found = await db.getCharacter(name2);
-  if (!found) return sendJson(res, 404, { ok: false, message: "character not found" });
-  return sendJson(res, 200, { ok: true, kind: found.kind, card: publicCard(found.card) });
+  const requested = decodeExactNameSegment(route.slice("character/".length));
+  const found = await resolveByDisplayName(db, requested);
+  if (found === void 0) return sendJson(res, 404, { ok: false, message: "character not found" });
+  return sendJson(res, 200, { ok: true, kind: found.file.kind, card: publicCard(found.file.card) });
+}
+async function resolveByDisplayName(db, requested) {
+  const stem = safeFileName(requested);
+  const file = await db.getCharacter(stem);
+  if (file === void 0) return void 0;
+  if (file.card.data.name === requested || stem === requested) return { name: stem, file };
+  return void 0;
+}
+async function resolveGroupByDisplayName(db, requested) {
+  const stem = safeFileName(requested);
+  const group2 = await db.getGroup(stem);
+  if (group2 === void 0) return void 0;
+  if (group2.name === requested || stem === requested) return { name: stem, group: group2 };
+  return void 0;
 }
 async function handleProjectionRoute(res, url) {
   const sessionId = url.searchParams.get("sessionId");
@@ -47365,6 +47615,9 @@ import { randomUUID as randomUUID10 } from "node:crypto";
 init_io();
 init_public_error();
 
+// packages/plugin/src/frontend-generation.ts
+init_env_compat();
+
 // packages/plugin/src/frontend-target-policy.ts
 import { isIP } from "node:net";
 var METADATA_HOSTNAMES = /* @__PURE__ */ new Set([
@@ -47388,10 +47641,17 @@ var PRIVATE_HOSTNAME_SUFFIXES = [
   ".corp",
   ".private"
 ];
-function decideCustomApiTarget(url) {
+function decideCustomApiTarget(url, options) {
   const hostname = normalizeHostname(url.hostname);
   if (isLoopbackHostname(hostname)) {
-    return { allowed: true, hostname, loopback: true };
+    if (options.allowLoopback) {
+      return { allowed: true, hostname, loopback: true };
+    }
+    return blocked(
+      hostname,
+      "loopback-blocked",
+      "loopback targets are opt-in for the operator; a card cannot enable them for itself"
+    );
   }
   if (url.protocol === "http:") {
     return blocked(
@@ -47665,6 +47925,23 @@ function normalizeBaseUrl(url) {
   if (base === "") throw new FrontendGenerationError("custom_api.apiurl must include a host");
   return base;
 }
+function operatorLoopbackOrigin() {
+  const raw = envCompat("FRONTEND_LOOPBACK_ORIGIN")?.trim();
+  if (raw === void 0 || raw === "") return void 0;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new FrontendGenerationError(`DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN is not a valid URL: ${raw}`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new FrontendGenerationError("DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN must be an http(s) origin");
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new FrontendGenerationError("DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN must not contain credentials");
+  }
+  return url;
+}
 function parseApiTarget(value, requireModel) {
   const record = asRecord5(value);
   if (record === void 0) throw new FrontendGenerationError("custom_api must be an object");
@@ -47681,10 +47958,6 @@ function parseApiTarget(value, requireModel) {
   if (url.username !== "" || url.password !== "") {
     throw new FrontendGenerationError("custom_api.apiurl must not contain credentials; put the key in the API key field");
   }
-  const destination = decideCustomApiTarget(url);
-  if (!destination.allowed) {
-    throw new FrontendTargetBlockedError(destination.reason, destination.hostname, destination.detail);
-  }
   if (record.key !== void 0 && typeof record.key !== "string") {
     throw new FrontendGenerationError("custom_api.key must be a string when present");
   }
@@ -47694,6 +47967,13 @@ function parseApiTarget(value, requireModel) {
   }
   if (/[\r\n\u0000]/.test(key)) {
     throw new FrontendGenerationError("custom_api.key must not contain line breaks or NUL characters");
+  }
+  const loopbackOrigin = operatorLoopbackOrigin();
+  const destination = decideCustomApiTarget(url, {
+    allowLoopback: loopbackOrigin !== void 0 && url.origin === loopbackOrigin.origin
+  });
+  if (!destination.allowed) {
+    throw new FrontendTargetBlockedError(destination.reason, destination.hostname, destination.detail);
   }
   const model = requireModel ? requireText2(record.model, "custom_api.model", 256) : typeof record.model === "string" ? record.model.trim() : "";
   return { baseUrl: normalizeBaseUrl(url), key, model };
@@ -48301,6 +48581,9 @@ async function handleHelperApi(req, res, db) {
       return sendJson(res, 200, { ok: true, value: { names: await db.listCharacters() } });
     case "character.get": {
       const requested = typeof body?.name === "string" && body.name !== "" && body.name !== "current" ? body.name : character;
+      if (requested !== character) {
+        throw new HttpError(403, `helper binding is limited to character '${character}'`);
+      }
       const file = await db.getCharacter(requested);
       return sendJson(res, 200, {
         ok: true,
@@ -52960,6 +53243,7 @@ function reasonOf(cause) {
 }
 
 // packages/plugin/src/im/media-fetch.ts
+init_env_compat();
 var ImMediaFetchError = class extends Error {
   code;
   constructor(code, message, options) {
@@ -52968,6 +53252,33 @@ var ImMediaFetchError = class extends Error {
     this.code = code;
   }
 };
+function resolveImMediaLoopbackOrigin() {
+  const raw = envCompat("IM_MEDIA_ALLOW_LOOPBACK_ORIGIN")?.trim();
+  if (raw === void 0 || raw === "") return void 0;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (cause) {
+    throw new ImMediaFetchError(
+      "IM_MEDIA_FETCH_BAD_URL",
+      "DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN is not a valid absolute URL",
+      { cause }
+    );
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ImMediaFetchError(
+      "IM_MEDIA_FETCH_BAD_URL",
+      `DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN uses protocol '${url.protocol}'; expected http(s)`
+    );
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new ImMediaFetchError(
+      "IM_MEDIA_FETCH_BAD_URL",
+      "DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN must not contain credentials"
+    );
+  }
+  return url;
+}
 var EXTENSION_BY_TYPE = {
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -52995,7 +53306,7 @@ var FALLBACK_EXTENSION = {
 };
 async function fetchInboundMedia(ref, options) {
   if (ref.url === void 0) return ref;
-  const url = parseHttpUrl(ref.url);
+  const url = parseHttpUrl(ref.url, options.allowLoopbackOrigin);
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
@@ -53009,7 +53320,7 @@ async function fetchInboundMedia(ref, options) {
     else options.signal.addEventListener("abort", onAbort, { once: true });
   }
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { signal: controller.signal, redirect: "error" });
     if (!response.ok) {
       throw new ImMediaFetchError(
         "IM_MEDIA_FETCH_HTTP",
@@ -53075,15 +53386,29 @@ async function readBoundedBody(response, cap, kind) {
   }
   return merged;
 }
-function parseHttpUrl(raw) {
+function parseHttpUrl(raw, allowLoopbackOrigin) {
   let url;
   try {
     url = new URL(raw);
   } catch (cause) {
-    throw new ImMediaFetchError("IM_MEDIA_FETCH_BAD_URL", `media URL '${raw}' is not a valid absolute URL`, { cause });
+    throw new ImMediaFetchError("IM_MEDIA_FETCH_BAD_URL", "media URL is not a valid absolute URL", { cause });
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ImMediaFetchError("IM_MEDIA_FETCH_BAD_URL", `media URL '${raw}' uses protocol '${url.protocol}'; expected http(s)`);
+    throw new ImMediaFetchError("IM_MEDIA_FETCH_BAD_URL", `media URL uses protocol '${url.protocol}'; expected http(s)`);
+  }
+  const operatorOrigin = allowLoopbackOrigin !== void 0 && url.origin === allowLoopbackOrigin.origin;
+  const destination = decideCustomApiTarget(url, { allowLoopback: operatorOrigin });
+  if (!destination.allowed && destination.reason !== "https-required") {
+    throw new ImMediaFetchError(
+      "IM_MEDIA_FETCH_BAD_URL",
+      `media host '${url.host}' is not an allowed attachment destination (${destination.reason}: ${destination.detail})`
+    );
+  }
+  if (destination.allowed && destination.loopback && !operatorOrigin) {
+    throw new ImMediaFetchError(
+      "IM_MEDIA_FETCH_BAD_URL",
+      `media host '${url.host}' is a loopback destination; inbound attachments may target loopback only through the operator-declared bridge origin`
+    );
   }
   return url;
 }
@@ -53800,6 +54125,11 @@ var OneBotChannel = class {
   channel = "onebot";
   accountId;
   token;
+  /**
+   * Operator-declared local bridge origin, resolved once per channel. `undefined`
+   * means "not declared", which keeps loopback attachments rejected.
+   */
+  mediaLoopbackOrigin;
   router;
   groupRequireMention;
   now;
@@ -53823,6 +54153,7 @@ var OneBotChannel = class {
     }
     this.accountId = options.accountId;
     this.token = token;
+    this.mediaLoopbackOrigin = resolveImMediaLoopbackOrigin();
     this.router = options.router;
     this.groupRequireMention = options.groupRequireMention;
     this.now = options.now;
@@ -54149,6 +54480,8 @@ var OneBotChannel = class {
           media: this.media,
           maxBytes: ONEBOT_MEDIA_MAX_BYTES,
           timeoutMs: ONEBOT_MEDIA_TIMEOUT_MS,
+          // Operator-declared local bridge only; a platform message can never widen this.
+          ...this.mediaLoopbackOrigin === void 0 ? {} : { allowLoopbackOrigin: this.mediaLoopbackOrigin },
           ...this.signal === void 0 ? {} : { signal: this.signal }
         }));
       } catch (error) {
@@ -55150,6 +55483,11 @@ var QQChannel = class {
   createBot;
   markdownSupport;
   media;
+  /**
+   * Operator-declared local bridge origin, resolved once per channel. `undefined`
+   * means "not declared", which keeps loopback attachments rejected.
+   */
+  mediaLoopbackOrigin;
   now;
   logger;
   retrySleep;
@@ -55180,6 +55518,7 @@ var QQChannel = class {
     this.createBot = options.createBot;
     this.markdownSupport = options.markdownSupport;
     this.media = options.media;
+    this.mediaLoopbackOrigin = resolveImMediaLoopbackOrigin();
     this.now = options.now;
     this.logger = options.logger;
     this.retrySleep = options.retrySleep ?? qqStartRetrySleep;
@@ -55493,6 +55832,8 @@ var QQChannel = class {
           media: this.media,
           maxBytes: QQ_MEDIA_MAX_BYTES,
           timeoutMs: QQ_MEDIA_TIMEOUT_MS,
+          // Operator-declared local bridge only; a platform message can never widen this.
+          ...this.mediaLoopbackOrigin === void 0 ? {} : { allowLoopbackOrigin: this.mediaLoopbackOrigin },
           ...this.signal === void 0 ? {} : { signal: this.signal }
         }));
       } catch (error) {
@@ -57186,6 +57527,61 @@ function isIlinkThrottle(error) {
 import { createCipheriv, createDecipheriv, createHash as createHash20, randomBytes as randomBytes6 } from "node:crypto";
 import { promises as fs24 } from "node:fs";
 import { basename as basename3, extname as extname2 } from "node:path";
+
+// packages/plugin/src/im/weixin/media-destination.ts
+init_env_compat();
+var LOOPBACK_ORIGIN_ENV = "IM_MEDIA_ALLOW_LOOPBACK_ORIGIN";
+function operatorLoopbackOrigin2() {
+  const raw = envCompat(LOOPBACK_ORIGIN_ENV)?.trim();
+  if (raw === void 0 || raw === "") return void 0;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (cause) {
+    throw new WeixinMediaError(
+      "WEIXIN_MEDIA_DOWNLOAD_FAILED",
+      `${LOOPBACK_ORIGIN_ENV} is not a valid absolute URL`,
+      { cause }
+    );
+  }
+  return url;
+}
+function requireDownloadableUrl(raw, label) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (cause) {
+    throw new WeixinMediaError(
+      "WEIXIN_MEDIA_DOWNLOAD_FAILED",
+      `${label} carries a media.full_url that is not an absolute URL`,
+      { cause }
+    );
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new WeixinMediaError(
+      "WEIXIN_MEDIA_DOWNLOAD_FAILED",
+      `${label} media.full_url uses protocol '${url.protocol}'; expected http(s)`
+    );
+  }
+  const declared = operatorLoopbackOrigin2();
+  const operatorOrigin = declared !== void 0 && url.origin === declared.origin;
+  const destination = decideCustomApiTarget(url, { allowLoopback: operatorOrigin });
+  if (!destination.allowed && destination.reason !== "https-required") {
+    throw new WeixinMediaError(
+      "WEIXIN_MEDIA_DOWNLOAD_FAILED",
+      `${label} media.full_url host '${url.host}' is not an allowed download destination (${destination.reason}: ${destination.detail})`
+    );
+  }
+  if (destination.allowed && destination.loopback && !operatorOrigin) {
+    throw new WeixinMediaError(
+      "WEIXIN_MEDIA_DOWNLOAD_FAILED",
+      `${label} media.full_url host '${url.host}' is a loopback destination; inbound media may target loopback only through the operator-declared bridge origin`
+    );
+  }
+  return url;
+}
+
+// packages/plugin/src/im/weixin/media.ts
 var WEIXIN_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
 var WEIXIN_MEDIA_TIMEOUT_MS = 2e4;
 var UPLOAD_ATTEMPTS = 3;
@@ -57265,7 +57661,7 @@ function cdnUploadUrl(cdnBase, uploadParam, filekey) {
   return `${normalizeCdnBaseUrl(cdnBase)}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(filekey)}`;
 }
 async function downloadAndDecrypt(context, request) {
-  const url = request.fullUrl ?? (request.encryptQueryParam === void 0 ? void 0 : cdnDownloadUrl(context.cdnBaseUrl, request.encryptQueryParam));
+  const url = request.fullUrl !== void 0 ? requireDownloadableUrl(request.fullUrl, request.label).href : request.encryptQueryParam === void 0 ? void 0 : cdnDownloadUrl(context.cdnBaseUrl, request.encryptQueryParam);
   if (url === void 0) {
     throw new WeixinMediaError(
       "WEIXIN_MEDIA_DOWNLOAD_FAILED",
@@ -57273,7 +57669,7 @@ async function downloadAndDecrypt(context, request) {
     );
   }
   return withTransport("WEIXIN_MEDIA_DOWNLOAD_FAILED", request.label, context, async (signal) => {
-    const response = await fetch(url, { method: "GET", signal });
+    const response = await fetch(url, { method: "GET", signal, redirect: "error" });
     if (!response.ok) {
       const detail = await response.text();
       throw new WeixinMediaError(
@@ -62298,6 +62694,32 @@ async function handleMemoryEmbedApi(req, res, route, method, db) {
         message: `invalid apiKeyEnv '${apiKeyEnv.slice(0, 60)}': expected a POSIX environment variable name (letters, digits, underscore; not starting with a digit), or an empty string for a keyless endpoint`
       });
     }
+    if (baseURL !== "") {
+      let target;
+      try {
+        target = new URL(baseURL);
+      } catch {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `invalid baseURL '${baseURL.slice(0, 120)}': expected an absolute http(s) URL`
+        });
+      }
+      if (target.protocol !== "https:" && target.protocol !== "http:") {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `invalid baseURL '${baseURL.slice(0, 120)}': expected http:// or https://`
+        });
+      }
+      const destination = decideCustomApiTarget(target, { allowLoopback: apiKeyEnv === "" });
+      if (!destination.allowed) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `baseURL ${target.host} is blocked: ${destination.reason} (${destination.detail})`,
+          reason: destination.reason,
+          detail: destination.detail
+        });
+      }
+    }
     const config = normalizeMemoryEmbedding({
       baseURL,
       apiKeyEnv,
@@ -62819,6 +63241,7 @@ async function handleGroupDeleteRoute(db, res, url) {
 // packages/plugin/src/http/read-routes.ts
 init_src2();
 init_build_info();
+init_dsh_home();
 init_host();
 init_runtime2();
 
@@ -62884,10 +63307,9 @@ function evictOverflow() {
 // packages/plugin/src/http/read-routes.ts
 async function handleBootstrapApi(ctx, res, db) {
   await getAgentTavernCapabilitiesPromise();
-  const internalWorkspace = await prepareInternalWorkspace();
-  const workbenchWorkspace = await prepareWorkbenchWorkspace();
+  const internalWorkspace = { path: tavernDataRoot("workspace"), title: TAVERN_WORKSPACE_TITLE };
+  const workbenchWorkspace = { path: tavernDataRoot("workbench"), title: TAVERN_WORKBENCH_WORKSPACE_TITLE };
   const storeRevision = await db.storeRevision();
-  await db.ensureRegexScriptOwners();
   const state = await db.getState();
   const active = state.activeCharacter ? await db.getCharacter(state.activeCharacter) : void 0;
   const groups = [];
@@ -62954,6 +63376,12 @@ async function handleBootstrapApi(ctx, res, db) {
 }
 async function handleStoreRevisionApi(res, db) {
   return sendJson(res, 200, { ok: true, revision: await db.storeRevision() });
+}
+async function handleBootstrapInitApi(res, db) {
+  const internalWorkspace = await prepareInternalWorkspace();
+  const workbenchWorkspace = await prepareWorkbenchWorkspace();
+  await db.ensureRegexScriptOwners();
+  return sendJson(res, 200, { ok: true, internalWorkspace, workbenchWorkspace });
 }
 async function handleStateSlicesApi(res, db) {
   const state = await db.getState();
@@ -63422,10 +63850,14 @@ init_io();
 async function handleUpdateApi(ctx, req, res, url, route, method) {
   const service = tavernUpdate(ctx);
   if (method === "GET" && route === "update") {
-    const refresh = url.searchParams.get("refresh");
-    const fresh = refresh === "1" || refresh === "true";
-    const snapshot2 = fresh ? await service.check({ force: true }) : service.snapshot();
-    return sendJson(res, 200, { ok: true, update: snapshot2, changelog: updateChangelog(snapshot2) });
+    const snapshot2 = service.snapshot();
+    const ignored = url.searchParams.has("refresh");
+    return sendJson(res, 200, {
+      ok: true,
+      update: snapshot2,
+      changelog: updateChangelog(snapshot2),
+      ...ignored ? { refreshIgnored: true, refreshHint: "use POST update/check to force a check" } : {}
+    });
   }
   if (method === "POST" && route === "update/check") {
     const snapshot2 = await service.check({ force: true });
@@ -63486,6 +63918,14 @@ var EARLY_STORE_ROUTES = [
     name: "bootstrap",
     matches: (route, method) => method === "GET" && route === "bootstrap",
     handle: ({ ctx, res, db }) => handleBootstrapApi(ctx, res, db)
+  },
+  // One-shot session-open write (workspace dirs + regex ownership migration);
+  // POST keeps the mutation out of a GET so a cross-site navigation cannot
+  // drive it.
+  {
+    name: "bootstrap-init",
+    matches: (route, method) => method === "POST" && route === "bootstrap/init",
+    handle: ({ res, db }) => handleBootstrapInitApi(res, db)
   },
   {
     name: "store-revision",
@@ -64128,7 +64568,7 @@ function reasonOf3(cause) {
 // packages/plugin/src/im/router.ts
 import { randomUUID as randomUUID18 } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import { isAbsolute as isAbsolute3, relative as relative3 } from "node:path";
+import { isAbsolute as isAbsolute4, relative as relative3 } from "node:path";
 
 // packages/plugin/src/im/coalesce.ts
 var IM_COALESCE_WINDOW_MS = 600;
@@ -65124,7 +65564,7 @@ function createImRouter(deps) {
       throw new ImSendError("IM_SEND_INVALID", `media path '${localPath}' cannot be resolved: ${messageOf18(cause)}`);
     }
     const rel = relative3(root, target);
-    if (rel === "" || rel.startsWith("..") || isAbsolute3(rel)) {
+    if (rel === "" || rel.startsWith("..") || isAbsolute4(rel)) {
       throw new ImSendError(
         "IM_SEND_INVALID",
         `media path '${localPath}' is outside the session workspace; only files under the workspace (for example downloaded attachments) can be sent`
@@ -65269,7 +65709,13 @@ function textOfLogArgs(args) {
   return typeof first === "string" ? first : String(first ?? "");
 }
 function redactLogText(text) {
-  return text.replace(/(['"`])((?:[A-Za-z]:[\\/]|\\\\|\/\/|\/(?!\/))[^'"`]*)\1/g, (_match, quote) => `${quote}<path>${quote}`).replace(/\b[A-Za-z]:[\\/][^\s'"`,;)]*/g, "<path>").replace(/\\\\[^\s'"`,;)]+/g, "<path>").replace(/(^|[\s"'`(=~])\/\/[^\s'"`,;)]+/g, (_match, prefix) => `${prefix}<path>`).replace(/(^|[\s"'`(=~])\/(?:[^\s/'"`,;)]+\/)+[^\s/'"`,;)]*/g, (_match, prefix) => `${prefix}<path>`);
+  return text.replace(/(['"`])((?:[A-Za-z]:[\\/]|\\\\|\/\/|\/(?!\/))[^'"`]*)\1/g, (_match, quote) => `${quote}<path>${quote}`).replace(/\b[A-Za-z]:[\\/][^\s'"`,;)]*/g, "<path>").replace(/\\\\[^\s'"`,;)]+/g, "<path>").replace(/(^|[\s"'`(=~])\/\/[^\s'"`,;)]+/g, (_match, prefix) => `${prefix}<path>`).replace(/(^|[\s"'`(=~])\/(?:[^\s/'"`,;)]+\/)+[^\s/'"`,;)]*/g, (_match, prefix) => `${prefix}<path>`).replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, (_match, scheme) => `${scheme}<redacted>`).replace(/\bsk-[A-Za-z0-9]{16,}/g, "sk-<redacted>").replace(
+    /(^|[^A-Za-z0-9])(["']?)(access_token|api_key|apikey|password|secret|signature|sign|ticket|token|key)\2(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s&,;"'`})]+))/gi,
+    (_match, boundary, quote, name2, separator, doubleQuoted, singleQuoted, bare) => {
+      const wrapped = doubleQuoted !== void 0 ? '"' : singleQuoted !== void 0 ? "'" : "";
+      return `${boundary}${quote}${name2}${quote}${separator}${wrapped}<redacted>${wrapped}`;
+    }
+  );
 }
 
 // packages/plugin/src/im/runtime.ts
@@ -65966,7 +66412,6 @@ function requestTrustFailure(req, options) {
   if (address !== void 0 && !hostAllowed(address, options)) {
     return { status: 403, message: `Host '${hostHeader ?? ""}' is not allowed` };
   }
-  if (!MUTATING_METHODS.has(method)) return void 0;
   const fetchSite = firstHeader(headers, "sec-fetch-site")?.toLowerCase();
   if (fetchSite !== void 0 && UNSAFE_FETCH_SITES.has(fetchSite)) {
     return { status: 403, message: `cross-site request rejected (sec-fetch-site: ${fetchSite})` };
@@ -65984,6 +66429,7 @@ function requestTrustFailure(req, options) {
       return { status: 403, message: `cross-origin request rejected (Origin ${originHeader}, Host ${hostHeader})` };
     }
   }
+  if (!MUTATING_METHODS.has(method)) return void 0;
   if (options.allowNonJsonBody === true) return void 0;
   const contentType = firstHeader(headers, "content-type");
   if (contentType !== void 0 && !isJsonContentType(contentType)) {

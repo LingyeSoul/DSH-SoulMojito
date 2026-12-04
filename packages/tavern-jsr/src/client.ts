@@ -2457,6 +2457,11 @@ export function buildIframeScript(
     if (requested !== state.characterName) return null;
     return characterRawData();
   };
+  /**
+   * Reads the CURRENT chat's character card. The helper binding is scoped to one
+   * character/chat, so another name is refused by the host (403): read assets
+   * through the documented panel surfaces instead of cross-reading cards.
+   */
   window.getCharacter = function (name) {
     var requested = name === undefined ? 'current' : String(name);
     return call('character.get', { name: requested }).then(function (value) {

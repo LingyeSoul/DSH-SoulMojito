@@ -79,7 +79,7 @@ import {
   handlePersonaImportRoute,
   handlePersonaUpdateRoute,
 } from './persona-group-routes.js'
-import { handleBootstrapApi, handleStateSlicesApi, handleStoreRevisionApi } from './read-routes.js'
+import { handleBootstrapApi, handleBootstrapInitApi, handleStateSlicesApi, handleStoreRevisionApi } from './read-routes.js'
 import { handleQuickRepliesRoute } from './quick-replies-routes.js'
 import {
   handleBindingCreateRoute,
@@ -173,6 +173,14 @@ export const EARLY_STORE_ROUTES: readonly RouteEntry<StoreRouteContext>[] = [
     name: 'bootstrap',
     matches: (route, method) => method === 'GET' && route === 'bootstrap',
     handle: ({ ctx, res, db }) => handleBootstrapApi(ctx, res, db),
+  },
+  // One-shot session-open write (workspace dirs + regex ownership migration);
+  // POST keeps the mutation out of a GET so a cross-site navigation cannot
+  // drive it.
+  {
+    name: 'bootstrap-init',
+    matches: (route, method) => method === 'POST' && route === 'bootstrap/init',
+    handle: ({ res, db }) => handleBootstrapInitApi(res, db),
   },
   {
     name: 'store-revision',

@@ -3446,6 +3446,14 @@ function safeFileName(name2) {
   if (cleaned === "." || cleaned === "..") throw new Error(`invalid file name '${name2}'`);
   return cleaned.length > 0 ? cleaned.slice(0, 120) : "_unnamed";
 }
+function assertNewFileName(name2, label) {
+  const stem = safeFileName(name2);
+  const reason = stem !== name2 ? 'it must be 1-120 characters, must not contain \\ / : * ? " < > | or control characters, and must not start or end with a space' : name2.endsWith(".") ? "it must not end with a dot" : void 0;
+  if (reason !== void 0) {
+    throw new Error(`${label} '${name2}' is not a safe file name: ${reason}`);
+  }
+  return stem;
+}
 function parseChatWorldsFile(file, bytes) {
   let parsed;
   try {
@@ -3916,12 +3924,13 @@ var init_store = __esm({
           bytes = jsonBytes(encodeCharacterCardJson(card));
           kind = "json";
         }
+        const stem = safeFileName(card.data.name);
+        await this.assertStemFree(stem, card.data.name, "character name", async (target) => (await this.getCharacter(target))?.card.data.name);
         const importedWorld = await this.materializeEmbeddedBook(card);
         const importedRegex = await this.importEmbeddedRegex(card);
         if (importedWorld !== void 0) {
           bytes = kind === "png" ? encodeCharacterCardPng(card, bytes) : kind === "charx" ? encodeCharx(card, charxAssets) : jsonBytes(encodeCharacterCardJson(card));
         }
-        const stem = safeFileName(card.data.name);
         const fileName = `${stem}.${kind}`;
         await this.writeAtomic(path.join(this.root, "characters", fileName), bytes);
         await Promise.all(["png", "json", "charx"].filter((other) => other !== kind).map((other) => fs2.rm(path.join(this.root, "characters", `${stem}.${other}`), { force: true })));
@@ -4041,6 +4050,7 @@ var init_store = __esm({
         }
         const nextStem = safeFileName(card.data.name);
         const currentStem = safeFileName(name2);
+        if (card.data.name !== current.card.data.name) assertNewFileName(card.data.name, "character name");
         const collision = await this.getCharacter(card.data.name);
         if (collision !== void 0 && nextStem !== currentStem) {
           throw new Error(`character '${card.data.name}' already exists`);
@@ -4153,8 +4163,10 @@ var init_store = __esm({
       }
       /* ----------------------------- 世界书 ----------------------------- */
       async putWorld(book) {
+        const stem = safeFileName(book.name);
+        await this.assertStemFree(stem, book.name, "world name", (target) => this.recordedJsonName(path.join(this.root, "worlds", `${target}.json`)));
         await this.writeAtomic(
-          path.join(this.root, "worlds", `${safeFileName(book.name)}.json`),
+          path.join(this.root, "worlds", `${stem}.json`),
           jsonBytes(serializeWorldInfoFile(book))
         );
       }
@@ -4461,8 +4473,10 @@ var init_store = __esm({
       }
       /* ------------------------------ 群组 ------------------------------ */
       async putGroup(group2) {
+        const stem = safeFileName(group2.name);
+        await this.assertStemFree(stem, group2.name, "group name", (target) => this.recordedJsonName(path.join(this.root, "groups", `${target}.json`)));
         await this.writeAtomic(
-          path.join(this.root, "groups", `${safeFileName(group2.name)}.json`),
+          path.join(this.root, "groups", `${stem}.json`),
           jsonBytes(serializeGroupFile(group2))
         );
       }
@@ -4481,7 +4495,9 @@ var init_store = __esm({
       /* ------------------------------ 预设 ------------------------------ */
       /** 预设按原样 JSON 存取（含采样参数与 prompts/prompt_order 全量）。 */
       async putPreset(name2, preset) {
-        await this.writeAtomic(path.join(this.root, "presets", `${safeFileName(name2)}.json`), jsonBytes(preset));
+        const stem = safeFileName(name2);
+        await this.assertStemFree(stem, name2, "preset name", (target) => this.recordedJsonName(path.join(this.root, "presets", `${target}.json`)));
+        await this.writeAtomic(path.join(this.root, "presets", `${stem}.json`), jsonBytes(preset));
       }
       /**
        * 导入预设：原样落盘后把 `extensions.regex_scripts`（ST preset-scoped regex
@@ -4523,9 +4539,11 @@ var init_store = __esm({
       }
       /* ----------------------------- persona ----------------------------- */
       async putPersona(persona, avatar) {
-        await this.writeAtomic(path.join(this.root, "personas", `${safeFileName(persona.name)}.json`), jsonBytes(persona));
+        const stem = safeFileName(persona.name);
+        await this.assertStemFree(stem, persona.name, "persona name", (target) => this.recordedJsonName(path.join(this.root, "personas", `${target}.json`)));
+        await this.writeAtomic(path.join(this.root, "personas", `${stem}.json`), jsonBytes(persona));
         if (avatar !== void 0) {
-          await this.writeAtomic(path.join(this.root, "personas", "avatars", `${safeFileName(persona.name)}.png`), avatar);
+          await this.writeAtomic(path.join(this.root, "personas", "avatars", `${stem}.png`), avatar);
         }
       }
       /**
@@ -5216,6 +5234,43 @@ var init_store = __esm({
           if (cause.code === "ENOENT") return [];
           throw cause;
         }
+      }
+      /**
+       * A write may proceed only when no OTHER entry already owns the sanitised stem.
+       *
+       * `safeFileName` folds distinct display names onto one file (`a/b` and `a_b`),
+       * so an unchecked write can silently replace another entity. Imports keep
+       * working — rewriting a name stays allowed and a repeated import of the same
+       * name is still an overwrite — but a write onto a file whose recorded display
+       * name is different is refused. `ownerNameOf` returns the name persisted inside
+       * the occupying entry, or undefined when the format records none or the file is
+       * absent; undefined keeps the pre-existing ST overwrite because a collision
+       * cannot be proven then.
+       */
+      async assertStemFree(stem, name2, label, ownerNameOf) {
+        const owner = await ownerNameOf(stem);
+        if (owner === void 0 || owner === name2 || safeFileName(owner) !== stem) return;
+        throw new Error(
+          `${label} '${name2}' collides with existing entry '${owner}': both names sanitise to the file name '${stem}'`
+        );
+      }
+      /**
+       * Display name recorded at the top level of a JSON entry file (groups,
+       * personas, and world/preset files that carry one). Missing or unreadable files
+       * return undefined; the write itself surfaces any corruption that matters.
+       */
+      async recordedJsonName(file) {
+        const bytes = await this.tryRead(file);
+        if (bytes === void 0) return void 0;
+        let parsed;
+        try {
+          parsed = JSON.parse(Buffer.from(bytes).toString("utf8"));
+        } catch {
+          return void 0;
+        }
+        if (typeof parsed !== "object" || parsed === null || !("name" in parsed)) return void 0;
+        const name2 = parsed.name;
+        return typeof name2 === "string" ? name2 : void 0;
       }
       async tryRead(file) {
         try {
@@ -6752,6 +6807,116 @@ var init_api = __esm({
   }
 });
 
+// packages/tavern-template/src/execution-budget.ts
+import vm from "node:vm";
+function isVmTimeout(error) {
+  if (error === null || typeof error !== "object" || !("code" in error)) return false;
+  return error.code === "ERR_SCRIPT_EXECUTION_TIMEOUT";
+}
+async function runFactoryBounded(context, factory, env, detail) {
+  let resolveSettled = () => {
+  };
+  const settled = new Promise((resolve4) => {
+    resolveSettled = resolve4;
+  });
+  let signalled = false;
+  const outcome = {
+    done: false,
+    ok: false,
+    value: void 0,
+    error: void 0
+  };
+  context[TEMPLATE_JOB_KEY] = factory;
+  context[TEMPLATE_ENV_KEY] = env;
+  Object.defineProperty(context, TEMPLATE_REPORT_KEY, {
+    value: (ok, value, error) => {
+      if (outcome.done) return;
+      outcome.done = true;
+      outcome.ok = ok === 1;
+      outcome.value = value;
+      outcome.error = error;
+      if (!signalled) {
+        signalled = true;
+        resolveSettled();
+      }
+    },
+    writable: true,
+    enumerable: false,
+    configurable: true
+  });
+  const deadline = Date.now() + TEMPLATE_EXEC_TIMEOUT_MS;
+  const expire = (reason) => new TemplateExecutionTimeoutError(TEMPLATE_EXEC_TIMEOUT_MS, `${detail}; ${reason}`);
+  const runSpan = (script, budget) => {
+    try {
+      script.runInContext(context, { timeout: budget });
+    } catch (error) {
+      if (isVmTimeout(error)) throw expire("the template kept running past the deadline");
+      throw error;
+    }
+  };
+  runSpan(SETTLE_DRIVER, deadline - Date.now());
+  for (let round = 0; !outcome.done; round += 1) {
+    if (round >= MAX_RENDER_CONTINUATIONS) throw expire("the template never settled");
+    if (deadline - Date.now() <= 0) throw expire("the template was still waiting on the host");
+    await Promise.race([settled, new Promise((resolve4) => {
+      setImmediate(resolve4);
+    })]);
+    const left = deadline - Date.now();
+    if (left <= 0) throw expire("the template was still waiting on the host");
+    runSpan(DRAIN_SCRIPT, left);
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+}
+var TEMPLATE_EXEC_TIMEOUT_MS, MAX_RENDER_CONTINUATIONS, TemplateExecutionTimeoutError, SETTLE_DRIVER_SOURCE, SETTLE_DRIVER, DRAIN_SCRIPT, TEMPLATE_JOB_KEY, TEMPLATE_ENV_KEY, TEMPLATE_REPORT_KEY;
+var init_execution_budget = __esm({
+  "packages/tavern-template/src/execution-budget.ts"() {
+    "use strict";
+    TEMPLATE_EXEC_TIMEOUT_MS = 2e3;
+    MAX_RENDER_CONTINUATIONS = 1e4;
+    TemplateExecutionTimeoutError = class extends Error {
+      limitMs;
+      constructor(limitMs, detail) {
+        super(`template execution exceeded the ${limitMs}ms wall-clock budget (${detail})`);
+        this.name = "TemplateExecutionTimeoutError";
+        this.limitMs = limitMs;
+      }
+    };
+    SETTLE_DRIVER_SOURCE = `(function () {
+  var job = __dshTemplateJob
+  var env = __dshTemplateEnv
+  var report = __dshTemplateReport
+  delete __dshTemplateJob
+  delete __dshTemplateEnv
+  delete __dshTemplateReport
+  var settled = false
+  function finish(ok, value, error) {
+    if (settled) return
+    settled = true
+    report(ok ? 1 : 0, value, error)
+  }
+  try {
+    var result = job(env)
+    if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof result.then === 'function') {
+      result.then(
+        function (value) { finish(1, value, null) },
+        function (error) { finish(0, null, error) },
+      )
+    } else {
+      finish(1, result, null)
+    }
+  } catch (error) {
+    finish(0, null, error)
+  }
+})()`;
+    SETTLE_DRIVER = new vm.Script(SETTLE_DRIVER_SOURCE, { filename: "tavern-template-driver.js" });
+    DRAIN_SCRIPT = new vm.Script("void 0", { filename: "tavern-template-drain.js" });
+    TEMPLATE_JOB_KEY = "__dshTemplateJob";
+    TEMPLATE_ENV_KEY = "__dshTemplateEnv";
+    TEMPLATE_REPORT_KEY = "__dshTemplateReport";
+  }
+});
+
 // packages/tavern-template/src/syntax.ts
 var init_syntax = __esm({
   "packages/tavern-template/src/syntax.ts"() {
@@ -7293,7 +7458,7 @@ var init_sandbox_bootstrap = __esm({
 });
 
 // packages/tavern-template/src/runtime.ts
-import vm from "node:vm";
+import vm2 from "node:vm";
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -7687,7 +7852,7 @@ function createHostEnvelope(env) {
   return { descriptorJson: JSON.stringify(wire), state };
 }
 function createSandboxRealm(env) {
-  const context = vm.createContext(/* @__PURE__ */ Object.create(null));
+  const context = vm2.createContext(/* @__PURE__ */ Object.create(null), { microtaskMode: "afterEvaluate" });
   const bootstrap = BOOTSTRAP_SCRIPT.runInContext(context);
   const envelope = createHostEnvelope(env);
   const dispatch = createHostDispatch(envelope.state);
@@ -7714,10 +7879,10 @@ function describeThrown(err2) {
 async function evalExpressionSandboxed(expression, env) {
   if (typeof expression !== "string") throw new TypeError("template expression must be a string");
   const wrapper = `(async function (__env) { with (__env) { return await (${expression}); } })`;
-  const script = new vm.Script(wrapper, { filename: "tavern-template-expr.ejs" });
+  const script = new vm2.Script(wrapper, { filename: "tavern-template-expr.ejs" });
   const realm = createSandboxRealm(env);
-  const factory = script.runInContext(realm.context);
-  const result = await factory(realm.env);
+  const factory = script.runInContext(realm.context, { timeout: TEMPLATE_EXEC_TIMEOUT_MS });
+  const result = await runFactoryBounded(realm.context, factory, realm.env, "template expression");
   if (typeof result === "function") {
     throw new TypeError("template expression returned a function; functions cannot cross the template sandbox boundary");
   }
@@ -7734,8 +7899,10 @@ var CONTEXT_FUNCTIONS, UNSUPPORTED_OBJECT_TAGS, BOOTSTRAP_SCRIPT;
 var init_runtime = __esm({
   "packages/tavern-template/src/runtime.ts"() {
     "use strict";
+    init_execution_budget();
     init_syntax();
     init_sandbox_bootstrap();
+    init_execution_budget();
     CONTEXT_FUNCTIONS = /* @__PURE__ */ new WeakSet();
     UNSUPPORTED_OBJECT_TAGS = /* @__PURE__ */ new Set([
       "[object Promise]",
@@ -7747,7 +7914,7 @@ var init_runtime = __esm({
       "[object SharedArrayBuffer]",
       "[object DataView]"
     ]);
-    BOOTSTRAP_SCRIPT = new vm.Script(BOOTSTRAP_SOURCE, { filename: "tavern-template-bootstrap.js" });
+    BOOTSTRAP_SCRIPT = new vm2.Script(BOOTSTRAP_SOURCE, { filename: "tavern-template-bootstrap.js" });
   }
 });
 
@@ -9283,7 +9450,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("e855436") : void 0;
+  const commit = true ? normalizeCommit("024b2de") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {

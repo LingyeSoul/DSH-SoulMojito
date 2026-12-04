@@ -17,6 +17,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { isImMediaExtension, type ImMediaStore } from '../media-store.js'
+import { requireDownloadableUrl } from './media-destination.js'
 import type { ImMediaKind, ImMediaRef } from '../types.js'
 import {
   getUploadUrl,
@@ -146,7 +147,7 @@ export function cdnUploadUrl(cdnBase: string, uploadParam: string, filekey: stri
 }
 
 export interface WeixinDownloadRequest {
-  /** 协议要求优先用 `media.full_url`；给了就不再拼 CDN 地址。 */
+  /** Platform-supplied `media.full_url`; validated by the destination guard. */
   fullUrl?: string
   encryptQueryParam?: string
   /** undefined 表示这份字节是明文（图片没有密钥时就是这样）。 */
@@ -161,9 +162,11 @@ export async function downloadAndDecrypt(
   context: WeixinMediaRequestContext,
   request: WeixinDownloadRequest,
 ): Promise<Buffer> {
-  const url =
-    request.fullUrl ??
-    (request.encryptQueryParam === undefined ? undefined : cdnDownloadUrl(context.cdnBaseUrl, request.encryptQueryParam))
+  const url = request.fullUrl !== undefined
+    ? requireDownloadableUrl(request.fullUrl, request.label).href
+    : request.encryptQueryParam === undefined
+      ? undefined
+      : cdnDownloadUrl(context.cdnBaseUrl, request.encryptQueryParam)
   if (url === undefined) {
     throw new WeixinMediaError(
       'WEIXIN_MEDIA_DOWNLOAD_FAILED',
@@ -171,7 +174,7 @@ export async function downloadAndDecrypt(
     )
   }
   return withTransport('WEIXIN_MEDIA_DOWNLOAD_FAILED', request.label, context, async (signal) => {
-    const response = await fetch(url, { method: 'GET', signal })
+    const response = await fetch(url, { method: 'GET', signal, redirect: 'error' })
     if (!response.ok) {
       const detail = await response.text()
       throw new WeixinMediaError(

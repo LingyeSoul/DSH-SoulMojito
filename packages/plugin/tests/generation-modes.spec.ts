@@ -227,6 +227,42 @@ describe('generation modes (contract §2.1/2.2/2.3/2.4/2.6)', () => {
       .rejects.toThrow('unsupported generation mode: trigger')
   })
 
+  it('classifies an internal generation failure on the NDJSON error line', async () => {
+    const chatId = await makeChat([userMessage('hello')])
+    const snapshot = await store.getChatSnapshot(CHARACTER, chatId)
+    if (snapshot === undefined) throw new Error('fixture chat disappeared')
+    const chunks: string[] = []
+    const res = {
+      statusCode: 0,
+      headersSent: true,
+      writableEnded: false,
+      setHeader: () => {},
+      write: (chunk: string) => { chunks.push(chunk); return true },
+      end: () => { res.writableEnded = true },
+      on: () => {},
+    }
+    const failingCtx = {
+      ...ctx,
+      llm: {
+        stream: async function* () {
+          // Infrastructure failure: the absolute path must not reach the browser.
+          throw new Error('failed to read C:\\Synthetic\\state.json')
+        },
+      },
+      logger: { warn: () => {} },
+    } as unknown as PluginContext
+    await generate(
+      failingCtx,
+      makeRequest({ character: CHARACTER, chatId, revision: snapshot.revision, mode: 'send', message: 'hi' }) as unknown as HttpRequest,
+      res as unknown as HttpResponse,
+      store,
+    )
+    const events = chunks.join('').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
+    const error = events.find((event) => event['type'] === 'error')
+    expect(error).toMatchObject({ message: 'internal storage error', code: 'INTERNAL_STORAGE_ERROR' })
+    expect(chunks.join('')).not.toContain('Synthetic')
+  })
+
   it('maps preset sampler keys onto the host request (direct keys win, openai_ prefix accepted)', async () => {
     await store.putPreset('fixture-sampler', {
       prompts: MINIMAL_PROMPTS,

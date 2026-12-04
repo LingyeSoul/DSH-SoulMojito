@@ -762,6 +762,45 @@ describe('HTTP route table (moved routes)', () => {
     expect(json(read)).toMatchObject({ ok: true, revision: branchRevision })
   })
 
+  it('never forces an update check from the cached GET', async () => {
+    const cached = await call('GET', '/api/dsh-soulmojito/update')
+    expect(cached.status).toBe(200)
+    expect(json(cached)).toMatchObject({ ok: true })
+
+    // A panel build that predates the split still sends `refresh`; it must keep
+    // working (cached snapshot) while being told the forced check moved.
+    const legacy = await call('GET', '/api/dsh-soulmojito/update?refresh=1')
+    expect(legacy.status).toBe(200)
+    expect(json(legacy)['refreshIgnored']).toBe(true)
+    expect(String(json(legacy)['refreshHint'])).toContain('POST update/check')
+  })
+
+  it('maps malformed and rewritten character path segments to caller errors', async () => {
+    // Malformed percent escape: 400 with a stable message, never a 500 echo.
+    const malformed = await call('GET', '/api/dsh-soulmojito/character/%E0%A4%A')
+    expect(malformed.status).toBe(400)
+    expect(json(malformed)['message']).toBe('invalid path segment')
+
+    // A dot segment (`%2e%2e`) is normalized away by URL parsing before routing;
+    // these variants survive parsing and must not resolve to another file.
+    for (const segment of ['%2e%2e%2F', '%2e%2e%20', '%20Route%20Alpha%20', 'Route%5CAlpha']) {
+      const rewritten = await call('GET', `/api/dsh-soulmojito/character/${segment}`)
+      expect(rewritten.status, segment).toBe(404)
+      expect(json(rewritten)['message'], segment).toBe('not found')
+    }
+
+    // A plain interior space is a valid name and still resolves.
+    const spaced = await call('GET', '/api/dsh-soulmojito/character/Route%20Alpha')
+    expect(spaced.status).toBe(200)
+
+    const avatarMalformed = await call('GET', '/api/dsh-soulmojito/avatar/%E0%A4%A')
+    expect(avatarMalformed.status).toBe(400)
+    expect(json(avatarMalformed)['message']).toBe('invalid path segment')
+
+    const avatarDot = await call('GET', '/api/dsh-soulmojito/avatar/%2e%2e')
+    expect(avatarDot.status).toBe(404)
+  })
+
   it('keeps wrong-method requests on the unchanged 404 path', async () => {
     const getBinding = await call('GET', '/api/dsh-soulmojito/binding')
     expect(getBinding.status).toBe(404)

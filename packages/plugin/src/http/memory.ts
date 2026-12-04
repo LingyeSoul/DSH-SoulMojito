@@ -7,6 +7,7 @@ import {
   type TavernStore,
 } from '../../../tavern-store/src/index.js'
 import { tavernDataRoot } from '../dsh-home.js'
+import { decideCustomApiTarget } from '../frontend-target-policy.js'
 import { clearEmbedStatus, embedBreakerOpen, embedProbe, readEmbedStatus } from '../memory-embed.js'
 import { detectLocalQuantizations, inferLocalModelSettings, installLocalEmbedRuntime, isLocalEmbedRuntimeInstalled, validateLocalModelDir } from '../memory-embed-local.js'
 import { MaintenanceRunConflictError, memoryMaintenanceStatus, recentMemoryMaintenanceRuns, startMemoryMaintenance, type MemoryMaintenanceDeps } from '../memory-maintenance.js'
@@ -177,6 +178,38 @@ export async function handleMemoryEmbedApi(
         ok: false,
         message: `invalid apiKeyEnv '${apiKeyEnv.slice(0, 60)}': expected a POSIX environment variable name (letters, digits, underscore; not starting with a digit), or an empty string for a keyless endpoint`,
       })
+    }
+    // Destination policy before anything is persisted: this row is the one place
+    // where a caller-supplied URL later receives the operator's own credential
+    // (memory-embed.ts attaches `Authorization: Bearer ${env}`). A key-bearing
+    // endpoint must therefore be a public HTTPS host; loopback stays available
+    // only for the keyless local proxy form, because a card/panel-supplied
+    // loopback URL plus a host key is exactly the SSRF-plus-secret pairing.
+    if (baseURL !== '') {
+      let target: URL
+      try {
+        target = new URL(baseURL)
+      } catch {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `invalid baseURL '${baseURL.slice(0, 120)}': expected an absolute http(s) URL`,
+        })
+      }
+      if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `invalid baseURL '${baseURL.slice(0, 120)}': expected http:// or https://`,
+        })
+      }
+      const destination = decideCustomApiTarget(target, { allowLoopback: apiKeyEnv === '' })
+      if (!destination.allowed) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `baseURL ${target.host} is blocked: ${destination.reason} (${destination.detail})`,
+          reason: destination.reason,
+          detail: destination.detail,
+        })
+      }
     }
     const config = normalizeMemoryEmbedding({
       baseURL,

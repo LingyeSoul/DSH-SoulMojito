@@ -4,10 +4,14 @@
  * A JSR card supplies its own OpenAI-compatible base URL, so the host-side
  * bridge would otherwise be an SSRF proxy: an unprivileged card could probe
  * internal HTTPS services and read their status/body snippets back through the
- * generation error. The policy is deliberately conservative and string-only:
+ * generation error.
  *
- * - loopback (`localhost`, 127.0.0.1, ::1) stays allowed because it is the
- *   documented local development proxy feature;
+ * The policy is deliberately conservative and string-only:
+ *
+ * - loopback (`localhost`, 127.0.0.1, ::1) is denied unless the caller passes
+ *   `allowLoopback`. Only the operator can set that flag (profile/env); a card
+ *   supplies its own URL and can never enable it for itself, so an untrusted
+ *   page cannot probe arbitrary local ports and read the answer back;
  * - every other target must use https:// (plain http is loopback-only);
  * - literal private, link-local, unique-local, carrier-grade-NAT, multicast,
  *   documentation and reserved addresses are rejected, including IPv4-mapped
@@ -23,6 +27,7 @@ import { isIP } from 'node:net'
 
 export type CustomApiTargetBlockReason =
   | 'https-required'
+  | 'loopback-blocked'
   | 'private-address'
   | 'private-hostname'
   | 'metadata-host'
@@ -62,10 +67,22 @@ const PRIVATE_HOSTNAME_SUFFIXES = [
   '.private',
 ]
 
-export function decideCustomApiTarget(url: URL): CustomApiTargetDecision {
+export interface CustomApiTargetOptions {
+  /** Loopback (localhost/127.0.0.1/::1) is only reachable when the operator opts in. */
+  readonly allowLoopback: boolean
+}
+
+export function decideCustomApiTarget(url: URL, options: CustomApiTargetOptions): CustomApiTargetDecision {
   const hostname = normalizeHostname(url.hostname)
   if (isLoopbackHostname(hostname)) {
-    return { allowed: true, hostname, loopback: true }
+    if (options.allowLoopback) {
+      return { allowed: true, hostname, loopback: true }
+    }
+    return blocked(
+      hostname,
+      'loopback-blocked',
+      'loopback targets are opt-in for the operator; a card cannot enable them for itself',
+    )
   }
   if (url.protocol === 'http:') {
     return blocked(

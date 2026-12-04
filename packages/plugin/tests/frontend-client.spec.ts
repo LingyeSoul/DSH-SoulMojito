@@ -87,12 +87,15 @@ describe('client frontend sidebar (main.js source check)', () => {
   it('translates sandboxed unload listeners to pagehide before card scripts run', () => {
     // Chromium disables unload in cross-origin frames, and a sandboxed srcdoc
     // cannot opt in with an allow attribute (no headers of its own). The shim
-    // must be injected before the helper libraries and card markup.
+    // must be injected before the helper libraries and card markup — and behind
+    // the CSP meta, which is emitted as the document's first token.
     expect(source).toContain('function frontendUnloadCompatScript()')
     expect(source).toContain('target === window || target === document')
     expect(source).toContain("type.toLowerCase() === 'unload'")
     expect(source).toContain("Object.defineProperty(window, 'onunload'")
-    expect(source).toContain('${csp}${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}')
+    expect(source).toContain('const headScripts = `${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}`')
+    expect(source).toContain('if (doctype === null) return `${csp}${documentText}`')
+    expect(source).toContain('return `${doctype[1]}${csp}${documentText.slice(doctype[0].length)}`')
   })
 
   it('allows local native form actions and blocks external ones', () => {
@@ -107,7 +110,8 @@ describe('client frontend sidebar (main.js source check)', () => {
     expect(source).toContain('event.preventDefault()')
     expect(source).toContain("form-action 'self' about: blob:")
     expect(source).toContain("sandbox: 'allow-scripts allow-modals allow-forms'")
-    expect(source).toContain('${csp}${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}')
+    // The guard runs ahead of the card markup but behind the policy.
+    expect(source).toContain('const headScripts = `${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}`')
   })
 
   it('auto-expands tall frontends up to the shared frame ceiling', () => {

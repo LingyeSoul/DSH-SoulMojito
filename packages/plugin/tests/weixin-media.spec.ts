@@ -355,6 +355,9 @@ describe('weixin media download', () => {
       if (request.path === '/cdn/download') return { body: imageBytes('the constructed url must not be used') }
       return defaultReply(request)
     })
+    // The stub is a loopback bridge: the DEPLOYMENT declares it, the message cannot.
+    const previousOrigin = process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN']
+    process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN'] = stub.baseUrl
     try {
       const bytes = await downloadAndDecrypt(
         { cdnBaseUrl: `${stub.baseUrl}/cdn`, timeoutMs: 2_000 },
@@ -369,6 +372,46 @@ describe('weixin media download', () => {
       expect(bytes).toEqual(PLAINTEXT)
       expect(requestsOf(stub, '/full/image.bin')).toHaveLength(1)
       expect(requestsOf(stub, '/cdn/download')).toHaveLength(0)
+    } finally {
+      await stub.close()
+      if (previousOrigin === undefined) delete process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN']
+      else process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN'] = previousOrigin
+    }
+  })
+
+  it('rejects a full_url on a loopback host when the deployment declared no bridge origin', async () => {
+    const stub = await startStub((request) => {
+      if (request.path === '/full/image.bin') return { body: imageBytes('must not be fetched') }
+      return defaultReply(request)
+    })
+    try {
+      const error = await downloadAndDecrypt(
+        { cdnBaseUrl: `${stub.baseUrl}/cdn`, timeoutMs: 2_000 },
+        {
+          fullUrl: `${stub.baseUrl}/full/image.bin?encrypted_query_param=opaque`,
+          aesKey: KEY,
+          maxBytes: WEIXIN_MEDIA_MAX_BYTES,
+          label: 'test image',
+        },
+      ).catch((cause: unknown) => cause)
+      expect(error).toMatchObject({ code: 'WEIXIN_MEDIA_DOWNLOAD_FAILED' })
+      // 错误里只有主机名，没有 encrypted_query_param。
+      expect(String((error as Error).message)).not.toContain('opaque')
+      expect(requestsOf(stub, '/full/image.bin')).toHaveLength(0)
+    } finally {
+      await stub.close()
+    }
+  })
+
+  it('rejects a full_url on a private or metadata host', async () => {
+    const stub = await startStub(defaultReply)
+    try {
+      for (const fullUrl of ['https://10.0.0.5/x.bin', 'https://169.254.169.254/x.bin', 'https://svc/x.bin']) {
+        await expect(downloadAndDecrypt(
+          { cdnBaseUrl: `${stub.baseUrl}/cdn`, timeoutMs: 2_000 },
+          { fullUrl, maxBytes: WEIXIN_MEDIA_MAX_BYTES, label: 'test image' },
+        )).rejects.toMatchObject({ code: 'WEIXIN_MEDIA_DOWNLOAD_FAILED' })
+      }
     } finally {
       await stub.close()
     }
@@ -625,6 +668,9 @@ describe('weixin inbound media', () => {
       if (request.path === '/cdn/download') return { body: ciphertext }
       return defaultReply(request)
     })
+    // The stub is a loopback bridge: the DEPLOYMENT declares it, the message cannot.
+    const previousOrigin = process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN']
+    process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN'] = stub.baseUrl
     const harness = channelHarness({ stub, clock: fixedClock(NOW), media: testMediaStore() })
     try {
       await harness.channel.start(harness.signal)
@@ -643,6 +689,8 @@ describe('weixin inbound media', () => {
     } finally {
       await harness.stop()
       await stub.close()
+      if (previousOrigin === undefined) delete process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN']
+      else process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN'] = previousOrigin
     }
   })
 })

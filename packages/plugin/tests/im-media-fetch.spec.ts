@@ -44,10 +44,15 @@ async function startStub(handler: (request: IncomingMessage, response: ServerRes
   }
 }
 
+/**
+ * The stub binds 127.0.0.1, so the operator-declared bridge origin is the stub
+ * itself: production denies loopback unless the deployment declares it.
+ */
 function options(stub: Stub, overrides: Partial<InboundMediaFetchOptions> = {}): InboundMediaFetchOptions {
   return {
     channel: 'qq',
     accountId: 'app-1',
+    allowLoopbackOrigin: new URL(stub.baseUrl),
     media: openImMediaStore({
       workspaceRoot: async () => root,
       now: () => Date.now(),
@@ -157,6 +162,64 @@ describe('inbound media fetch', () => {
       const ref: ImMediaRef = { kind: 'voice', transcript: '你好' }
       expect(await fetchInboundMedia(ref, options(stub))).toEqual(ref)
       expect(stub.requests).toBe(0)
+    } finally {
+      await stub.close()
+    }
+  })
+
+  it('rejects a loopback attachment when the deployment declared no bridge origin', async () => {
+    const stub = await startStub((_request, response) => {
+      response.writeHead(200, { 'content-type': 'image/png' })
+      response.end(PNG_BYTES)
+    })
+    try {
+      // 平台消息不能自己打开 loopback 开关：没有 allowLoopbackOrigin 就拒绝。
+      await expect(fetchInboundMedia(
+        { kind: 'image', url: `${stub.baseUrl}/cat.png` },
+        options(stub, { allowLoopbackOrigin: undefined }),
+      )).rejects.toMatchObject({ code: 'IM_MEDIA_FETCH_BAD_URL' })
+      expect(stub.requests).toBe(0)
+    } finally {
+      await stub.close()
+    }
+  })
+
+  it('rejects private, metadata and single-label hosts without echoing the url', async () => {
+    const stub = await startStub((_request, response) => { response.writeHead(500); response.end() })
+    try {
+      const rejected = [
+        'https://192.168.1.10/secret.png',
+        'https://169.254.169.254/latest/meta-data',
+        'https://metadata.google.internal/x.png',
+        'https://internal-service/x.png',
+      ]
+      for (const url of rejected) {
+        const error = await fetchInboundMedia({ kind: 'image', url }, options(stub)).catch((cause: unknown) => cause)
+        expect(error).toMatchObject({ code: 'IM_MEDIA_FETCH_BAD_URL' })
+        expect((error as Error).message).not.toContain('/secret.png')
+        expect((error as Error).message).not.toContain('meta-data')
+      }
+      expect(stub.requests).toBe(0)
+    } finally {
+      await stub.close()
+    }
+  })
+
+  it('does not follow a redirect away from the checked destination', async () => {
+    const stub = await startStub((request, response) => {
+      if (request.url?.startsWith('/redirect')) {
+        response.writeHead(302, { location: `${stub.baseUrl}/cat.png` })
+        response.end()
+        return
+      }
+      response.writeHead(200, { 'content-type': 'image/png' })
+      response.end(PNG_BYTES)
+    })
+    try {
+      await expect(fetchInboundMedia({ kind: 'image', url: `${stub.baseUrl}/redirect` }, options(stub)))
+        .rejects.toThrow()
+      // 只打一次：重定向没有被跟随。
+      expect(stub.requests).toBe(1)
     } finally {
       await stub.close()
     }

@@ -209,16 +209,36 @@ describe('HTTP trust boundary', () => {
     expect(failure).toMatchObject({ status: 403 })
   })
 
-  it('rejects the opaque origin null and leaves GET browser reads alone', () => {
+  it('rejects the opaque origin null and cross-site GETs', () => {
     expect(requestTrustFailure(request('POST', {
       host: '127.0.0.1:3456',
       origin: 'null',
     }), LOOPBACK_BIND)).toMatchObject({ status: 403 })
+    // GET is not exempt: side-effecting GET routes (bootstrap init, update
+    // refresh) must not be reachable from a cross-site image or navigation.
     expect(requestTrustFailure(request('GET', {
       host: '127.0.0.1:3456',
       origin: 'https://evil.example',
       'sec-fetch-site': 'cross-site',
+    }), LOOPBACK_BIND)).toMatchObject({ status: 403 })
+  })
+
+  it('rejects a cross-site GET even without an Origin header', () => {
+    const failure = requestTrustFailure(request('GET', {
+      host: '127.0.0.1:3456',
+      'sec-fetch-site': 'cross-site',
+    }), LOOPBACK_BIND)
+    expect(failure).toMatchObject({ status: 403 })
+    expect(failure?.message).toContain('sec-fetch-site: cross-site')
+  })
+
+  it('allows browser GET reads from the same origin and header-less local callers', () => {
+    expect(requestTrustFailure(request('GET', {
+      host: '127.0.0.1:3456',
+      origin: 'http://127.0.0.1:3456',
+      'sec-fetch-site': 'same-origin',
     }), LOOPBACK_BIND)).toBeUndefined()
+    expect(requestTrustFailure(request('GET', { host: '127.0.0.1:3456' }), LOOPBACK_BIND)).toBeUndefined()
   })
 
   it('lets the binary IndexedDB upload keep its non-JSON body type', () => {

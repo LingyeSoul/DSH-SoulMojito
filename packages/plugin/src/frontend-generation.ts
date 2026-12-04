@@ -6,11 +6,14 @@
  * key never has to travel to an arbitrary page or depend on browser CORS.
  *
  * The bridge is deliberately narrow: /models (GET) and /chat/completions (POST,
- * non-streaming), no redirects, no credentials in the URL, HTTPS only except for
- * loopback development proxies. Literal private/link-local/metadata destinations
- * are rejected by frontend-target-policy.ts. The key is used only in the
- * outgoing request and is redacted from every error message.
+ * non-streaming), no redirects, no credentials in the URL, HTTPS only. Literal
+ * private/link-local/metadata destinations are rejected by
+ * frontend-target-policy.ts, and loopback is denied unless the OPERATOR enables
+ * it through the environment — a card supplies its own URL and can never flip
+ * that flag for itself. The key is used only in the outgoing request and is
+ * redacted from every error message.
  */
+import { envCompat } from './env-compat.js'
 import {
   decideCustomApiTarget,
   type CustomApiTargetBlockReason,
@@ -123,6 +126,34 @@ function normalizeBaseUrl(url: URL): string {
   return base
 }
 
+/**
+ * Operator-only loopback opt-in for the card generation bridge.
+ *
+ * A card supplies both the URL and the key, so it must never be able to point
+ * the host at an arbitrary local port (an unprivileged page could read the
+ * response body back). Loopback therefore stays denied unless the DEPLOYMENT
+ * declares its local proxy here — the card cannot set a process environment
+ * variable. When declared, only that exact origin is reachable, so a key-bearing
+ * request can never travel to a different loopback host.
+ */
+function operatorLoopbackOrigin(): URL | undefined {
+  const raw = envCompat('FRONTEND_LOOPBACK_ORIGIN')?.trim()
+  if (raw === undefined || raw === '') return undefined
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new FrontendGenerationError(`DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN is not a valid URL: ${raw}`)
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new FrontendGenerationError('DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN must be an http(s) origin')
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new FrontendGenerationError('DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN must not contain credentials')
+  }
+  return url
+}
+
 function parseApiTarget(value: unknown, requireModel: boolean): CustomApiTarget {
   const record = asRecord(value)
   if (record === undefined) throw new FrontendGenerationError('custom_api must be an object')
@@ -139,10 +170,6 @@ function parseApiTarget(value: unknown, requireModel: boolean): CustomApiTarget 
   if (url.username !== '' || url.password !== '') {
     throw new FrontendGenerationError('custom_api.apiurl must not contain credentials; put the key in the API key field')
   }
-  const destination = decideCustomApiTarget(url)
-  if (!destination.allowed) {
-    throw new FrontendTargetBlockedError(destination.reason, destination.hostname, destination.detail)
-  }
   if (record.key !== undefined && typeof record.key !== 'string') {
     throw new FrontendGenerationError('custom_api.key must be a string when present')
   }
@@ -152,6 +179,16 @@ function parseApiTarget(value: unknown, requireModel: boolean): CustomApiTarget 
   }
   if (/[\r\n\u0000]/.test(key)) {
     throw new FrontendGenerationError('custom_api.key must not contain line breaks or NUL characters')
+  }
+  // Loopback is reachable only through the operator-declared origin; every other
+  // destination is judged by the string-only address policy. A key-bearing
+  // request therefore cannot reach a loopback host the operator did not declare.
+  const loopbackOrigin = operatorLoopbackOrigin()
+  const destination = decideCustomApiTarget(url, {
+    allowLoopback: loopbackOrigin !== undefined && url.origin === loopbackOrigin.origin,
+  })
+  if (!destination.allowed) {
+    throw new FrontendTargetBlockedError(destination.reason, destination.hostname, destination.detail)
   }
   const model = requireModel
     ? requireText(record.model, 'custom_api.model', 256)

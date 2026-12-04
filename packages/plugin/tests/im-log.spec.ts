@@ -83,6 +83,58 @@ describe('im runtime log', () => {
     expect(texts[3]).toBe('the file "<path>" is gone')
   })
 
+  it('masks credential query/JSON values before the browser reads them', () => {
+    const log = createImLog({ capacity: 40, now: () => 1 })
+    log.note('info', 'GET https://x/y?access_token=abc123')
+    log.note('info', '{"token":"abc123","user":"bob"}')
+    log.note('info', 'request failed: signature=deadbeef&sign=deadbeef&ticket=t1')
+    log.note('info', 'password=hunter2 api_key=k-1 apikey=k-2 key=k-3 secret=s-1')
+    log.note('info', 'monkey=1 keychain=2 hockey=3')
+    const texts = log.read({ limit: 10 }).entries.map((entry) => entry.text)
+    expect(texts[0]).toBe('GET https://x/y?access_token=<redacted>')
+    expect(texts[0]).not.toContain('abc123')
+    expect(texts[1]).toBe('{"token":"<redacted>","user":"bob"}')
+    expect(texts[1]).not.toContain('abc123')
+    expect(texts[2]).not.toContain('deadbeef')
+    expect(texts[2]).not.toContain('t1')
+    expect(texts[3]).toBe('password=<redacted> api_key=<redacted> apikey=<redacted> key=<redacted> secret=<redacted>')
+    // 普通单词里的 key 片段不能被误伤。
+    expect(texts[4]).toBe('monkey=1 keychain=2 hockey=3')
+  })
+
+  it('masks Bearer tokens and sk- vendor keys', () => {
+    const log = createImLog({ capacity: 10, now: () => 1 })
+    log.note('warn', 'authorization: Bearer sk-EXAMPLE-NOT-A-KEY')
+    log.note('warn', `the provider returned sk-${'A'.repeat(20)} in the body`)
+    log.note('warn', 'proxy said Bearer abc.def-123+/=')
+    const texts = log.read({ limit: 10 }).entries.map((entry) => entry.text)
+    expect(texts[0]).toBe('authorization: Bearer <redacted>')
+    expect(texts[1]).toBe('the provider returned sk-<redacted> in the body')
+    expect(texts[2]).toBe('proxy said Bearer <redacted>')
+    for (const text of texts) {
+      expect(text).not.toContain('sk-EXAMPLE-NOT-A-KEY')
+      expect(text).not.toContain('QLJRVSCBITNTMTRP7648')
+      expect(text).not.toContain('abc.def-123')
+    }
+  })
+
+  it('keeps paths redacted and leaves plain URLs untouched', () => {
+    const log = createImLog({ capacity: 10, now: () => 1 })
+    // Placeholder account name: this fixture must never carry a real user path.
+    log.note('warn', 'could not read C:\\Users\\example\\.dsh\\soulmojito\\im\\token.json key=abc')
+    log.note('info', 'base https://ilinkai.weixin.qq.com/cgi-bin/x?foo=bar')
+    const texts = log.read({ limit: 10 }).entries.map((entry) => entry.text)
+    expect(texts[0]).toBe('could not read <path> key=<redacted>')
+    expect(texts[1]).toBe('base https://ilinkai.weixin.qq.com/cgi-bin/x?foo=bar')
+  })
+
+  it('redacts before truncation so a secret cannot straddle the cut', () => {
+    const log = createImLog({ capacity: 10, now: () => 1 })
+    log.note('error', `${'x'.repeat(1_990)} access_token=abc123`)
+    const text = log.read({ limit: 10 }).entries[0]!.text
+    expect(text).not.toContain('abc123')
+  })
+
   it('works without a host logger', () => {
     const log = createImLog({ capacity: 10, now: () => 1 })
     const logger = wrapImLogger(undefined, log)

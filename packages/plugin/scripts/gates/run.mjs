@@ -1876,7 +1876,7 @@ function callRoute(method, url, body) {
 }
 const probe = { reachable: false }
 if (route !== undefined && typeof route.handler === 'function') {
-  const checked = await callRoute('GET', '/api/dsh-soulmojito/update?refresh=1')
+  const checked = await callRoute('POST', '/api/dsh-soulmojito/update/check', {})
   const checkedUpdate = checked.body && checked.body.update ? checked.body.update : {}
   const changelog = checked.body && Array.isArray(checked.body.changelog) ? checked.body.changelog : []
   const missing = await callRoute('GET', '/api/dsh-soulmojito/update/nope')

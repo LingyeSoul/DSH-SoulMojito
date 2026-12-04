@@ -146,9 +146,13 @@ describe('frontend generation helper route', () => {
     const address = server.address()
     if (address === null || typeof address === 'string') throw new Error('test server has no port')
     baseUrl = `http://127.0.0.1:${address.port}/v1`
+    // The local stub server is this deployment's declared loopback proxy; without
+    // the operator opt-in the bridge refuses every loopback destination.
+    process.env.DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN = `http://127.0.0.1:${address.port}`
   })
 
   afterAll(async () => {
+    delete process.env.DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error === undefined ? resolve() : reject(error)))
     })

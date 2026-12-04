@@ -149,7 +149,13 @@ describe('TavernHelper compatibility layer (main.js source check)', () => {
     expect(source).toContain("call('storage.set', { storage: Object.assign({}, data) })")
     expect(source).toContain("if (data.op === 'storage.set') frontendStorageCache.delete(current.character)")
     expect(source).toContain('storageSeed === null')
-    expect(source).toContain('font-src data: blob: https:')
+    // Image and font loads stay on the fixed CDN allowlist: a bare `https:` there
+    // made `connect-src` cosmetic (an `<img>` beacon leaked the whole snapshot).
+    expect(source).toContain('img-src data: blob: ${FRONTEND_RESOURCE_SOURCES.join')
+    expect(source).toContain('font-src data: blob: ${FRONTEND_RESOURCE_SOURCES.join')
+    // The bare `https:` wildcard survives in exactly one place: the operator
+    // opt-in variant. Two occurrences would mean the default profile regressed.
+    expect(source.split('img-src data: blob: https:').length - 1).toBe(1)
     // 音频播放放宽（2026-10-22）：media-src 放行是 playAudio 的 blob/CDN 音源前提。
     expect(source).toContain('media-src data: blob: https:')
   })

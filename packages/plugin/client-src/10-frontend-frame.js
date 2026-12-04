@@ -12,8 +12,15 @@
     // - 注释与字符串字面量里的 100vh 原样保留（content:"100vh" 是显示文本）。
     // 服务端 mod HTML 出口（src/mods/http.ts renderModHtmlDocument）同构同款。
     // Cross-iframe event relay for TavernHelper.iframe. Each mounted helper
-    // bridge registers its own emit function; the token is the iframe identity.
+    // bridge registers its own emit function; the key is
+    // `<character>\0<chatId>\0<token>`, so a card in one chat can neither
+    // enumerate nor inject events into another chat's frames.
     const helperFrameEmitters = new Map()
+
+    /** Registry key for one mounted frame; the binding prefix scopes the relay. */
+    function helperFrameKey(binding, token) {
+      return `${binding.character}\u0000${binding.chatId}\u0000${token}`
+    }
 
     const VIEWPORT_MESSAGE = 'dsh-soulmojito:viewport'
     const VIEWPORT_CSS_VAR = '--dt-viewport-height'
@@ -366,26 +373,26 @@
       // 首帧就能拿到 getVariables/getChatMessages 等同步面；快照由宿主随后投递。
       const helper = `${helperLibraryTags()}<script>${frontendHelperScript(token, messageId, storage, identity === undefined ? null : identity)}</script>`
       const reporter = `<script>${frontendHeightReporter(token)}</script>`
+      // The meta is emitted as the document's first token (behind an optional
+      // doctype), never spliced into a card-supplied <head>: a card could ship
+      // markup between <html> and <head>, or hide the <head> token in a comment
+      // or attribute, and that markup would be parsed before the policy existed.
       if (/<html(?:\s[^>]*)?>/i.test(source)) {
+        const headScripts = `${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}`
         let documentText = source
-        if (/<head(?:\s[^>]*)?>/i.test(documentText)) {
-          documentText = documentText.replace(/<head(?:\s[^>]*)?>/i, (tag) => `${tag}${csp}${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}`)
-        } else {
-          documentText = documentText.replace(/<html(?:\s[^>]*)?>/i, (tag) => `${tag}<head>${csp}${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}</head>`)
-        }
-        if (/<\/body\s*>/i.test(documentText)) {
-          return documentText.replace(/<\/body\s*>/i, `${canvas}${reporter}</body>`)
-        }
-        if (/<\/html\s*>/i.test(documentText)) {
-          return documentText.replace(/<\/html\s*>/i, `${canvas}${reporter}</html>`)
-        }
-        return `${documentText}${canvas}${reporter}`
+          .replace(/<head(?:\s[^>]*)?>/i, (tag) => `${tag}${headScripts}`)
+          .replace(/<html(?:\s[^>]*)?>(?!\s*<head)/i, (tag) => `${tag}<head>${headScripts}</head>`)
+          .replace(/<\/body\s*>/i, `${canvas}${reporter}</body>`)
+        if (!/<\/body\s*>/i.test(source)) documentText = `${documentText}${canvas}${reporter}`
+        const doctype = /^\s*(<!doctype[^>]*>)/i.exec(documentText)
+        if (doctype === null) return `${csp}${documentText}`
+        return `${doctype[1]}${csp}${documentText.slice(doctype[0].length)}`
       }
       const headMatch = /<head(?:\s[^>]*)?>([\s\S]*?)<\/head\s*>/i.exec(source)
       const bodyMatch = /<body(?:\s[^>]*)?>([\s\S]*?)<\/body\s*>/i.exec(source)
       const headContent = headMatch ? headMatch[1] : ''
       const bodyContent = bodyMatch ? bodyMatch[1] : source
-      return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${csp}${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}${headContent}</head><body>${bodyContent}${canvas}${reporter}</body></html>`
+      return `${csp}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${unloadCompat}${formCompat}${reset}${viewport}${theme}${helper}${headContent}</head><body>${bodyContent}${canvas}${reporter}</body></html>`
     }
 
     // 宿主→iframe 视口投递（A-4）：iframe 的 --dt-viewport-height 需要"真实可视区
@@ -644,7 +651,11 @@
         const emitEvent = (event, args) => {
           reply({ type: HELPER_EVENT_MESSAGE, event, args: Array.isArray(args) ? args : [] })
         }
-        helperFrameEmitters.set(token, emitEvent)
+        // The binding is read through the ref: the effect re-runs on token change
+        // and must never capture a stale chat identity.
+        const ownBinding = bindingRef.current
+        const frameKey = ownBinding ? helperFrameKey(ownBinding, token) : null
+        if (frameKey !== null) helperFrameEmitters.set(frameKey, emitEvent)
         const streamFrontendGenerate = async (current, config) => {
           const generationId = config && typeof config.generation_id === 'string' ? config.generation_id : ''
           emitEvent(HELPER_TAVERN_EVENTS.GENERATION_STARTED, [generationId])
@@ -823,7 +834,13 @@
             return
           }
           if (data.op === 'iframe.list') {
-            reply({ type: HELPER_RESULT_MESSAGE, id: data.id, ok: true, value: { iframes: [...helperFrameEmitters.keys()] } })
+            // Only the caller's own binding: a card must not learn the frames of
+            // another chat, and the token is part of the registry key.
+            const scope = `${current.character}\u0000${current.chatId}\u0000`
+            const iframes = [...helperFrameEmitters.keys()]
+              .filter((key) => key.startsWith(scope))
+              .map((key) => key.slice(scope.length))
+            reply({ type: HELPER_RESULT_MESSAGE, id: data.id, ok: true, value: { iframes } })
             return
           }
           if (data.op === 'iframe.broadcast') {
@@ -834,8 +851,12 @@
             }
             const args = Array.isArray(data.payload?.args) ? data.payload.args : []
             const target = typeof data.payload?.target === 'string' ? data.payload.target : ''
+            const scope = `${current.character}\u0000${current.chatId}\u0000`
             let delivered = 0
-            for (const [frameToken, emit] of helperFrameEmitters) {
+            for (const [key, emit] of helperFrameEmitters) {
+              // Same chat only, and never the sender's own frame.
+              if (!key.startsWith(scope)) continue
+              const frameToken = key.slice(scope.length)
               if (frameToken === token) continue
               if (target !== '' && frameToken !== target) continue
               emit(event, args)
@@ -1006,10 +1027,10 @@
         return () => {
           frame?.removeEventListener('load', onFrameLoad)
           removeEventListener('message', onMessage)
-          helperFrameEmitters.delete(token)
+          if (frameKey !== null) helperFrameEmitters.delete(frameKey)
           emitEvent(HELPER_IFRAME_EVENTS.MESSAGE_IFRAME_RENDER_ENDED, [token])
         }
-      }, [token, refreshKey, hostSessionId])
+      }, [token, refreshKey, hostSessionId, binding?.character, binding?.chatId])
       return undefined
     }
 

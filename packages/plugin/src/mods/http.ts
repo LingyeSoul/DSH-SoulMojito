@@ -317,21 +317,38 @@ export function modHeightReporterScript(): string {
 })();`
 }
 
-/** 注入 CSP meta、console reporter、视口脚本与高度上报器（vh 改写先行）：有 <head>
- *  就插在最前，没有就补一个最小骨架。 */
+/**
+ * The CSP meta is emitted as the document's first token (a leading doctype is
+ * kept in front of it so the document stays in standards mode). A meta that
+ * lands after any script — which is what splicing it into an attacker-supplied
+ * `<head>` did — never governs that script.
+ */
+/** Leading doctype, kept in front of the policy so the document stays in standards mode. */
+const DOCTYPE_PREFIX = /^\s*(<!doctype[^>]*>)/i
+
+function injectCspHeader(documentText: string, meta: string, scripts: string): string {
+  const doctype = DOCTYPE_PREFIX.exec(documentText)
+  if (doctype === null) return `${meta}${scripts}${documentText}`
+  const rest = documentText.slice(doctype[0].length)
+  return `${doctype[1]}${meta}${scripts}${rest}`
+}
+
+/** 注入 CSP meta、console reporter、视口脚本与高度上报器（vh 改写先行）：meta 必须是
+ *  正文第一个可执行前的 token，随后才是被改写的正文与标准脚本。 */
 export function renderModHtmlDocument(document: string, csp: string): string {
   const rewritten = rewriteViewportUnits(String(document ?? ''))
   const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttribute(csp)}">`
   const scripts = `<script>${modConsoleReporterScript()}</script><script>${modViewportScript()}</script><script>${modHeightReporterScript()}</script>`
-  const headMatch = /<head(?:\s[^>]*)?>/i.exec(rewritten)
-  if (headMatch !== null) {
-    const at = headMatch.index + headMatch[0].length
-    return `${rewritten.slice(0, at)}${meta}${scripts}${rewritten.slice(at)}`
+  if (/<html(?:\s[^>]*)?>/i.test(rewritten) || /<head(?:\s[^>]*)?>/i.test(rewritten) || /<body(?:\s[^>]*)?>/i.test(rewritten)) {
+    return injectCspHeader(rewritten, meta, scripts)
   }
-  if (/<html(?:\s[^>]*)?>/i.test(rewritten)) {
-    return rewritten.replace(/<html(?:\s[^>]*)?>/i, (tag) => `${tag}<head>${meta}${scripts}</head>`)
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${meta}${scripts}</head><body>${rewritten}</body></html>`
+  // A bare fragment gets the minimal skeleton: doctype, then the meta, then the
+  // standard head so consumers that look for `charset=utf-8` keep finding it.
+  return injectCspHeader(
+    `<!doctype html><html><head><meta charset="utf-8"></head><body>${rewritten}</body></html>`,
+    meta,
+    scripts,
+  )
 }
 
 /** 与 index.ts 的 readJson 同语义的请求体读取（模块独立副本，避免循环 import）。 */

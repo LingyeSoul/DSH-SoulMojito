@@ -7,6 +7,7 @@ import { detectPresetKind } from '../../../tavern-format/src/index.js'
 import type { TavernStore } from '../../../tavern-store/src/index.js'
 import { agentPtcCapabilitiesForHost, inspectAgentPtcRuntime } from '../agent-ptc-mode.js'
 import { BUILD_INFO, TAVERN_COMMIT } from '../build-info.js'
+import { tavernDataRoot } from '../dsh-home.js'
 import type { PluginContext } from '../host-contract.js'
 import { publicCard, publicGroup } from '../model-catalog.js'
 import { modsDisabledByEnv } from '../mods/host.js'
@@ -17,20 +18,29 @@ import {
   modHostProjection,
   tavernUpdate,
 } from '../runtime.js'
-import { prepareInternalWorkspace, prepareWorkbenchWorkspace } from '../workspace.js'
+import {
+  TAVERN_WORKBENCH_WORKSPACE_TITLE,
+  TAVERN_WORKSPACE_TITLE,
+  prepareInternalWorkspace,
+  prepareWorkbenchWorkspace,
+} from '../workspace.js'
 import { sendJson, type HttpResponse } from './io.js'
 import { collectWorldEntryCounts } from './world-entry-counts.js'
 
+/**
+ * Read-only first paint. GET must not touch the store or the filesystem beyond
+ * reads: the workspace directories are created and the regex ownership
+ * migration runs in `handleBootstrapInitApi` (POST bootstrap/init) instead, so a
+ * cross-site image or navigation can never drive those writes.
+ */
 export async function handleBootstrapApi(ctx: PluginContext, res: HttpResponse, db: TavernStore): Promise<void> {
   await getAgentTavernCapabilitiesPromise()
-  const internalWorkspace = await prepareInternalWorkspace()
-  const workbenchWorkspace = await prepareWorkbenchWorkspace()
+  // Path projection only: directories are created by POST bootstrap/init.
+  const internalWorkspace = { path: tavernDataRoot('workspace'), title: TAVERN_WORKSPACE_TITLE }
+  const workbenchWorkspace = { path: tavernDataRoot('workbench'), title: TAVERN_WORKBENCH_WORKSPACE_TITLE }
   // store 变更水位先于资产列表读取：客户端以它做轮询水位线，先取水位后读
   // 列表，最坏情况（读列表期间又有写入）只是下一轮多刷一次，不会漏刷新。
   const storeRevision = await db.storeRevision()
-  // Regex 归属的存量迁移：旧 state 没有 regexScriptOwners 时扫描一次角色卡，
-  // 让已物化的卡级脚本在面板/生成面都跟随角色卡；写盘后不再扫描。
-  await db.ensureRegexScriptOwners()
   const state = await db.getState()
   const active = state.activeCharacter ? await db.getCharacter(state.activeCharacter) : undefined
   const groups = []
@@ -111,6 +121,22 @@ export async function handleBootstrapApi(ctx: PluginContext, res: HttpResponse, 
 // bootstrap，刷新角色卡/世界书/预设等列表。
 export async function handleStoreRevisionApi(res: HttpResponse, db: TavernStore): Promise<void> {
   return sendJson(res, 200, { ok: true, revision: await db.storeRevision() })
+}
+
+/**
+ * One-shot session-open write: the workspace directories and the regex
+ * ownership migration live here (POST bootstrap/init), not in the GET payload.
+ * A cross-site image/navigation can never reach a POST with a JSON content
+ * type from the browser's simple-request set, so the mutation stays behind the
+ * trust gate.
+ */
+export async function handleBootstrapInitApi(res: HttpResponse, db: TavernStore): Promise<void> {
+  const internalWorkspace = await prepareInternalWorkspace()
+  const workbenchWorkspace = await prepareWorkbenchWorkspace()
+  // Regex 归属的存量迁移：旧 state 没有 regexScriptOwners 时扫描一次角色卡，
+  // 让已物化的卡级脚本在面板/生成面都跟随角色卡；写盘后不再扫描。
+  await db.ensureRegexScriptOwners()
+  return sendJson(res, 200, { ok: true, internalWorkspace, workbenchWorkspace })
 }
 
 // Heavy state slices the panel loads on demand (see the bootstrap comment):

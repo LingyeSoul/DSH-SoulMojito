@@ -62,7 +62,8 @@
 
 ### 4. 自动发现 + 进度
 
-- 启动后延迟 12s 首查、之后每 6h 复查（`unref` 定时器，不阻塞进程退出）；TTL 内复用 `$DSH_HOME/tavern/update-state.json` 缓存，`GET update?refresh=1` 与手动检查穿透 TTL。
+- 启动后延迟 12s 首查、之后每 6h 复查（`unref` 定时器，不阻塞进程退出）；TTL 内复用 `$DSH_HOME/tavern/update-state.json` 缓存，手动检查（`POST update/check`）穿透 TTL。
+  > 2026-12-04 修订：`GET update?refresh=1` 的强检查入口已移除（跨站 img/导航可触发），GET 只回缓存快照、永不打网络；强制检查只走 `POST update/check`。带 `refresh` 的请求仍返回 200，但只给缓存快照加 `refreshIgnored` 提示——已缓存或旧版面板不会因此弹错，客户端按提示改走强检查。
 - 所有网络失败只写进快照的 `error`，绝不影响插件挂载、bootstrap 与页面渲染。
 - 安装进度：`plugin-manager/install-log` 的 chunk（按 `requestId` 过滤）与 `install-state` 阶段进环形日志（最近 60 行），客户端按 1.5s 轮询 `GET update` 读阶段与日志尾部；不引入 SSE。
 

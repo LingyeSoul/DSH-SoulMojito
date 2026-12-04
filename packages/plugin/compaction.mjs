@@ -2418,12 +2418,13 @@ var TavernStore = class _TavernStore {
       bytes = jsonBytes(encodeCharacterCardJson(card));
       kind = "json";
     }
+    const stem = safeFileName(card.data.name);
+    await this.assertStemFree(stem, card.data.name, "character name", async (target) => (await this.getCharacter(target))?.card.data.name);
     const importedWorld = await this.materializeEmbeddedBook(card);
     const importedRegex = await this.importEmbeddedRegex(card);
     if (importedWorld !== void 0) {
       bytes = kind === "png" ? encodeCharacterCardPng(card, bytes) : kind === "charx" ? encodeCharx(card, charxAssets) : jsonBytes(encodeCharacterCardJson(card));
     }
-    const stem = safeFileName(card.data.name);
     const fileName = `${stem}.${kind}`;
     await this.writeAtomic(path.join(this.root, "characters", fileName), bytes);
     await Promise.all(["png", "json", "charx"].filter((other) => other !== kind).map((other) => fs2.rm(path.join(this.root, "characters", `${stem}.${other}`), { force: true })));
@@ -2543,6 +2544,7 @@ var TavernStore = class _TavernStore {
     }
     const nextStem = safeFileName(card.data.name);
     const currentStem = safeFileName(name2);
+    if (card.data.name !== current.card.data.name) assertNewFileName(card.data.name, "character name");
     const collision = await this.getCharacter(card.data.name);
     if (collision !== void 0 && nextStem !== currentStem) {
       throw new Error(`character '${card.data.name}' already exists`);
@@ -2655,8 +2657,10 @@ var TavernStore = class _TavernStore {
   }
   /* ----------------------------- 世界书 ----------------------------- */
   async putWorld(book) {
+    const stem = safeFileName(book.name);
+    await this.assertStemFree(stem, book.name, "world name", (target) => this.recordedJsonName(path.join(this.root, "worlds", `${target}.json`)));
     await this.writeAtomic(
-      path.join(this.root, "worlds", `${safeFileName(book.name)}.json`),
+      path.join(this.root, "worlds", `${stem}.json`),
       jsonBytes(serializeWorldInfoFile(book))
     );
   }
@@ -2963,8 +2967,10 @@ var TavernStore = class _TavernStore {
   }
   /* ------------------------------ 群组 ------------------------------ */
   async putGroup(group) {
+    const stem = safeFileName(group.name);
+    await this.assertStemFree(stem, group.name, "group name", (target) => this.recordedJsonName(path.join(this.root, "groups", `${target}.json`)));
     await this.writeAtomic(
-      path.join(this.root, "groups", `${safeFileName(group.name)}.json`),
+      path.join(this.root, "groups", `${stem}.json`),
       jsonBytes(serializeGroupFile(group))
     );
   }
@@ -2983,7 +2989,9 @@ var TavernStore = class _TavernStore {
   /* ------------------------------ 预设 ------------------------------ */
   /** 预设按原样 JSON 存取（含采样参数与 prompts/prompt_order 全量）。 */
   async putPreset(name2, preset) {
-    await this.writeAtomic(path.join(this.root, "presets", `${safeFileName(name2)}.json`), jsonBytes(preset));
+    const stem = safeFileName(name2);
+    await this.assertStemFree(stem, name2, "preset name", (target) => this.recordedJsonName(path.join(this.root, "presets", `${target}.json`)));
+    await this.writeAtomic(path.join(this.root, "presets", `${stem}.json`), jsonBytes(preset));
   }
   /**
    * 导入预设：原样落盘后把 `extensions.regex_scripts`（ST preset-scoped regex
@@ -3025,9 +3033,11 @@ var TavernStore = class _TavernStore {
   }
   /* ----------------------------- persona ----------------------------- */
   async putPersona(persona, avatar) {
-    await this.writeAtomic(path.join(this.root, "personas", `${safeFileName(persona.name)}.json`), jsonBytes(persona));
+    const stem = safeFileName(persona.name);
+    await this.assertStemFree(stem, persona.name, "persona name", (target) => this.recordedJsonName(path.join(this.root, "personas", `${target}.json`)));
+    await this.writeAtomic(path.join(this.root, "personas", `${stem}.json`), jsonBytes(persona));
     if (avatar !== void 0) {
-      await this.writeAtomic(path.join(this.root, "personas", "avatars", `${safeFileName(persona.name)}.png`), avatar);
+      await this.writeAtomic(path.join(this.root, "personas", "avatars", `${stem}.png`), avatar);
     }
   }
   /**
@@ -3719,6 +3729,43 @@ var TavernStore = class _TavernStore {
       throw cause;
     }
   }
+  /**
+   * A write may proceed only when no OTHER entry already owns the sanitised stem.
+   *
+   * `safeFileName` folds distinct display names onto one file (`a/b` and `a_b`),
+   * so an unchecked write can silently replace another entity. Imports keep
+   * working — rewriting a name stays allowed and a repeated import of the same
+   * name is still an overwrite — but a write onto a file whose recorded display
+   * name is different is refused. `ownerNameOf` returns the name persisted inside
+   * the occupying entry, or undefined when the format records none or the file is
+   * absent; undefined keeps the pre-existing ST overwrite because a collision
+   * cannot be proven then.
+   */
+  async assertStemFree(stem, name2, label, ownerNameOf) {
+    const owner = await ownerNameOf(stem);
+    if (owner === void 0 || owner === name2 || safeFileName(owner) !== stem) return;
+    throw new Error(
+      `${label} '${name2}' collides with existing entry '${owner}': both names sanitise to the file name '${stem}'`
+    );
+  }
+  /**
+   * Display name recorded at the top level of a JSON entry file (groups,
+   * personas, and world/preset files that carry one). Missing or unreadable files
+   * return undefined; the write itself surfaces any corruption that matters.
+   */
+  async recordedJsonName(file) {
+    const bytes = await this.tryRead(file);
+    if (bytes === void 0) return void 0;
+    let parsed;
+    try {
+      parsed = JSON.parse(Buffer.from(bytes).toString("utf8"));
+    } catch {
+      return void 0;
+    }
+    if (typeof parsed !== "object" || parsed === null || !("name" in parsed)) return void 0;
+    const name2 = parsed.name;
+    return typeof name2 === "string" ? name2 : void 0;
+  }
   async tryRead(file) {
     try {
       return new Uint8Array(await fs2.readFile(file));
@@ -3987,6 +4034,14 @@ function safeFileName(name2) {
   const cleaned = name2.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
   if (cleaned === "." || cleaned === "..") throw new Error(`invalid file name '${name2}'`);
   return cleaned.length > 0 ? cleaned.slice(0, 120) : "_unnamed";
+}
+function assertNewFileName(name2, label) {
+  const stem = safeFileName(name2);
+  const reason = stem !== name2 ? 'it must be 1-120 characters, must not contain \\ / : * ? " < > | or control characters, and must not start or end with a space' : name2.endsWith(".") ? "it must not end with a dot" : void 0;
+  if (reason !== void 0) {
+    throw new Error(`${label} '${name2}' is not a safe file name: ${reason}`);
+  }
+  return stem;
 }
 function parseChatWorldsFile(file, bytes) {
   let parsed;

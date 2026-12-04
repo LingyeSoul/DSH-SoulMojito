@@ -113,9 +113,13 @@ export async function generate(ctx: PluginContext, req: HttpRequest, res: HttpRe
     res.end()
   } catch (error) {
     if (!res.writableEnded) {
-      const message = error instanceof Error ? error.message : String(error)
-      const code = isChatRevisionConflict(error) ? error.code : undefined
-      write({ type: 'error', message, code })
+      // The stream already started, so the classified failure goes out as the
+      // NDJSON error line. Infrastructure messages (absolute paths, internal
+      // file names) must not reach the browser; the full error is logged
+      // server-side by the shared classifier.
+      const failure = publicError(error, { operation: 'st-generation', logger: ctx.logger })
+      const code = isChatRevisionConflict(error) ? error.code : failure.code
+      write({ type: 'error', message: failure.message, code })
       res.end()
     }
   } finally {

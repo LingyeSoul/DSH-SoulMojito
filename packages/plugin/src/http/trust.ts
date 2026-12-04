@@ -87,8 +87,10 @@ export function normalizeAllowedHosts(value: unknown): string[] {
  *
  * Rejected:
  * - any other Host value (DNS rebinding);
- * - sec-fetch-site cross-site / same-site on mutating requests;
- * - origin that does not match the Host header on mutating requests;
+ * - sec-fetch-site cross-site / same-site on every method: GET is not safe to
+ *   expose either, because some GET routes own durable side effects
+ *   (bootstrap workspace/store migration, update refresh);
+ * - origin that does not match the Host header on every method;
  * - a present non-JSON content-type on mutating requests.
  */
 export function requestTrustFailure(req: TrustRequest, options: TrustOptions): TrustFailure | undefined {
@@ -103,8 +105,8 @@ export function requestTrustFailure(req: TrustRequest, options: TrustOptions): T
     return { status: 403, message: `Host '${hostHeader ?? ''}' is not allowed` }
   }
 
-  if (!MUTATING_METHODS.has(method)) return undefined
-
+  // The fetch-site and Origin gates apply to every method: a cross-site GET can
+  // still drive a route that mutates durable state or forces a network check.
   const fetchSite = firstHeader(headers, 'sec-fetch-site')?.toLowerCase()
   if (fetchSite !== undefined && UNSAFE_FETCH_SITES.has(fetchSite)) {
     return { status: 403, message: `cross-site request rejected (sec-fetch-site: ${fetchSite})` }
@@ -124,6 +126,8 @@ export function requestTrustFailure(req: TrustRequest, options: TrustOptions): T
     }
   }
 
+  // Reads take no body, so the media-type rule stays on mutating methods only.
+  if (!MUTATING_METHODS.has(method)) return undefined
   if (options.allowNonJsonBody === true) return undefined
 
   const contentType = firstHeader(headers, 'content-type')

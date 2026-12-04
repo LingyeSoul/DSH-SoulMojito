@@ -229,6 +229,39 @@ describe('helper route e2e (TavernHelper compatibility surface)', () => {
     expect(String(foreignOwner.body?.message)).toContain(`chat '${chatId}' not found for character 'Other Character'`)
   })
 
+  it('binds character.get to the token identity and lists names only', async () => {
+    await store.importCharacter({
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: 'Other Probe', description: 'other card body', personality: '', scenario: '',
+        first_mes: 'Other greeting', mes_example: '', creator_notes: '', system_prompt: '',
+        post_history_instructions: '', alternate_greetings: [], tags: [], creator: '', character_version: '',
+      },
+    })
+
+    const own = await call({ op: 'character.get', character: CHARACTER, chatId })
+    expect(own.status).toBe(200)
+    expect((own.body?.value as { character?: { name?: string } }).character?.name).toBe(CHARACTER)
+
+    for (const name of ['Other Probe', 'current']) {
+      const foreign = await call({ op: 'character.get', name, character: CHARACTER, chatId })
+      if (name === 'current') {
+        expect(foreign.status).toBe(200)
+        expect((foreign.body?.value as { character?: { name?: string } }).character?.name).toBe(CHARACTER)
+      } else {
+        expect(foreign.status).toBe(403)
+        expect(String(foreign.body?.message)).toContain('limited to character')
+      }
+    }
+
+    const list = await call({ op: 'character.list', character: CHARACTER, chatId })
+    expect(list.status).toBe(200)
+    const listed = list.body?.value as Record<string, unknown>
+    expect(listed.names).toEqual(expect.arrayContaining([CHARACTER, 'Other Probe']))
+    expect(Object.keys(listed)).toEqual(['names'])
+  })
+
   it('writes global and chat variables, and mirrors the chat scope for AgentTavern', async () => {
     const global = await call({
       op: 'variables.replace',

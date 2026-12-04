@@ -79,8 +79,14 @@ window.__ModuleLoader__.load({
       "default-src 'none'",
       `script-src 'unsafe-inline' 'unsafe-eval' ${FRONTEND_RESOURCE_SOURCES.join(' ')}`,
       `style-src 'unsafe-inline' ${FRONTEND_RESOURCE_SOURCES.join(' ')}`,
-      "img-src data: blob: https:",
-      "font-src data: blob: https:",
+      // Image and font loads are restricted to the fixed CDN allowlist: a bare
+      // `https:` here would let a sandboxed card leak everything it can read
+      // through an `<img>`/`@font-face` URL and make `connect-src` cosmetic.
+      `img-src data: blob: ${FRONTEND_RESOURCE_SOURCES.join(' ')}`,
+      `font-src data: blob: ${FRONTEND_RESOURCE_SOURCES.join(' ')}`,
+      // Audio playback (2026-10-22 decision) keeps the `https:` wildcard so a
+      // card's playAudio can stream CDN sources; see the disclosed residual in
+      // the audit report.
       "media-src data: blob: https:",
       "worker-src blob:",
       // Blob URLs are card-local pack assets; allowing them keeps

@@ -8,11 +8,19 @@
  * 1. 大小上限先看 `content-length`，再按实际字节复核；超限直接拒绝，不落盘。
  * 2. 扩展名只从文件名/URL 路径/content-type 推断，且必须过媒体仓库的白名单。
  * 3. 失败抛结构化错误，调用方只 warn 并保留不带 localPath 的 ref。
+ * 4. 地址先过 `decideCustomApiTarget`：私网、元数据端点、单标签主机一律拒绝，
+ *    且 `redirect: 'error'`——平台给的直链不能靠跳转绕到策略没检查过的地方。
+ *    loopback 默认也拒绝；只有部署在环境里声明
+ *    `DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN=<origin>`（同一变量也认旧
+ *    前缀 `DSH_TAVERN_`）且地址与它完全同源时才放行——平台消息不能自己打开
+ *    这个开关。非法值在调用时抛错，不静默忽略。
  */
 
 import type { ImMediaKind, ImMediaRef } from './types.js'
 import type { ImMediaStore } from './media-store.js'
 import { isImMediaExtension } from './media-store.js'
+import { decideCustomApiTarget } from '../frontend-target-policy.js'
+import { envCompat } from '../env-compat.js'
 
 export type ImMediaFetchErrorCode = 'IM_MEDIA_FETCH_HTTP' | 'IM_MEDIA_FETCH_TOO_LARGE' | 'IM_MEDIA_FETCH_BAD_URL'
 
@@ -33,7 +41,47 @@ export interface InboundMediaFetchOptions {
   /** 单文件上限（字节）。 */
   maxBytes: number
   timeoutMs: number
+  /**
+   * 部署声明的本地桥接 origin（`DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN`）。
+   *
+   * 入站附件地址来自平台消息，因此 loopback 默认拒绝；只有操作者在宿主环境里
+   * 明确声明「这个 origin 是我的本地桥」时才放行，且仅限该 origin——平台消息
+   * 无法自己打开这个开关。缺省（undefined）表示不声明，loopback 一律拒绝。
+   */
+  allowLoopbackOrigin?: URL
   signal?: AbortSignal
+}
+
+/**
+ * 读取操作者声明的本地桥接 origin。非法值立刻抛错，绝不静默忽略——否则
+ * 运维会以为放行已生效。
+ */
+export function resolveImMediaLoopbackOrigin(): URL | undefined {
+  const raw = envCompat('IM_MEDIA_ALLOW_LOOPBACK_ORIGIN')?.trim()
+  if (raw === undefined || raw === '') return undefined
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch (cause) {
+    throw new ImMediaFetchError(
+      'IM_MEDIA_FETCH_BAD_URL',
+      'DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN is not a valid absolute URL',
+      { cause },
+    )
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new ImMediaFetchError(
+      'IM_MEDIA_FETCH_BAD_URL',
+      `DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN uses protocol '${url.protocol}'; expected http(s)`,
+    )
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new ImMediaFetchError(
+      'IM_MEDIA_FETCH_BAD_URL',
+      'DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN must not contain credentials',
+    )
+  }
+  return url
 }
 
 const EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
@@ -69,7 +117,7 @@ export async function fetchInboundMedia(
   options: InboundMediaFetchOptions,
 ): Promise<ImMediaRef> {
   if (ref.url === undefined) return ref
-  const url = parseHttpUrl(ref.url)
+  const url = parseHttpUrl(ref.url, options.allowLoopbackOrigin)
   const controller = new AbortController()
   const timer = setTimeout(() => { controller.abort() }, options.timeoutMs)
   timer.unref?.()
@@ -79,7 +127,9 @@ export async function fetchInboundMedia(
     else options.signal.addEventListener('abort', onAbort, { once: true })
   }
   try {
-    const response = await fetch(url, { signal: controller.signal })
+    // `redirect: 'error'` keeps a platform-supplied URL from being steered by a
+    // redirect to a destination the policy check never saw.
+    const response = await fetch(url, { signal: controller.signal, redirect: 'error' })
     if (!response.ok) {
       throw new ImMediaFetchError(
         'IM_MEDIA_FETCH_HTTP',
@@ -151,15 +201,44 @@ async function readBoundedBody(response: Response, cap: number, kind: string): P
   return merged
 }
 
-function parseHttpUrl(raw: string): URL {
+/**
+ * 附件地址唯一校验点：绝对 http(s)，且必须通过出站目标策略。
+ *
+ * 入站附件是平台给的任意字符串，不是卡内容，因此同样不允许私网、元数据
+ * 端点与单标签主机。loopback 只在 `allowLoopbackOrigin` 与地址 origin 完全
+ * 相等时放行（操作者声明的本地桥），其余情况——包括任何
+ * `destination.loopback === true` 的结果——一律拒绝。错误信息只带
+ * `url.host`，不回显原地址（附件 URL 可能带一次性签名参数）。
+ */
+function parseHttpUrl(raw: string, allowLoopbackOrigin: URL | undefined): URL {
   let url: URL
   try {
     url = new URL(raw)
   } catch (cause) {
-    throw new ImMediaFetchError('IM_MEDIA_FETCH_BAD_URL', `media URL '${raw}' is not a valid absolute URL`, { cause })
+    throw new ImMediaFetchError('IM_MEDIA_FETCH_BAD_URL', 'media URL is not a valid absolute URL', { cause })
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new ImMediaFetchError('IM_MEDIA_FETCH_BAD_URL', `media URL '${raw}' uses protocol '${url.protocol}'; expected http(s)`)
+    throw new ImMediaFetchError('IM_MEDIA_FETCH_BAD_URL', `media URL uses protocol '${url.protocol}'; expected http(s)`)
+  }
+  const operatorOrigin = allowLoopbackOrigin !== undefined && url.origin === allowLoopbackOrigin.origin
+  // Inbound attachments are read-only fetches of platform-served bytes, and QQ's
+  // CDN is frequently plain http. Judge the DESTINATION (address class), not the
+  // scheme: `https-required` is a credential-protection rule for card-owned API
+  // keys and does not apply here.
+  const destination = decideCustomApiTarget(url, { allowLoopback: operatorOrigin })
+  if (!destination.allowed && destination.reason !== 'https-required') {
+    throw new ImMediaFetchError(
+      'IM_MEDIA_FETCH_BAD_URL',
+      `media host '${url.host}' is not an allowed attachment destination (${destination.reason}: ${destination.detail})`,
+    )
+  }
+  // `https-required` is only returned for non-loopback hosts, so an allowed
+  // decision is the only place `loopback` is present.
+  if (destination.allowed && destination.loopback && !operatorOrigin) {
+    throw new ImMediaFetchError(
+      'IM_MEDIA_FETCH_BAD_URL',
+      `media host '${url.host}' is a loopback destination; inbound attachments may target loopback only through the operator-declared bridge origin`,
+    )
   }
   return url
 }

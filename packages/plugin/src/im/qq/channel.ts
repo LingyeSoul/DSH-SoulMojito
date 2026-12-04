@@ -35,7 +35,7 @@ import { mediaSourceOf, nonEmpty, qqSendMedia } from './outbound-media.js'
 import { isRetryableQqStartFailure, nextQqStartRetryDelayMs, QQ_START_ATTEMPTS, qqStartRetrySleep } from './start-retry.js'
 import { IM_SEND_ATTEMPTS, IM_SEND_RETRY_BASE_DELAY_MS, imSendRetrySleep, withImSendRetry } from '../send-retry.js'
 import { qqAttachmentsOf, qqMediaOfAttachments, qqTranscriptsOf } from './inbound-media.js'
-import { fetchInboundMedia } from '../media-fetch.js'
+import { fetchInboundMedia, resolveImMediaLoopbackOrigin } from '../media-fetch.js'
 import type {
   ImChannel,
   ImChannelStatus,
@@ -159,6 +159,11 @@ export class QQChannel implements ImChannel {
   private readonly createBot: QQBotFactory
   private readonly markdownSupport: boolean
   private readonly media: ImMediaStore | undefined
+  /**
+   * Operator-declared local bridge origin, resolved once per channel. `undefined`
+   * means "not declared", which keeps loopback attachments rejected.
+   */
+  private readonly mediaLoopbackOrigin: URL | undefined
   private readonly now: () => number
   private readonly logger: HostLogger | undefined
   private readonly retrySleep: (ms: number) => Promise<void>
@@ -192,6 +197,7 @@ export class QQChannel implements ImChannel {
     this.createBot = options.createBot
     this.markdownSupport = options.markdownSupport
     this.media = options.media
+    this.mediaLoopbackOrigin = resolveImMediaLoopbackOrigin()
     this.now = options.now
     this.logger = options.logger
     this.retrySleep = options.retrySleep ?? qqStartRetrySleep
@@ -576,6 +582,8 @@ export class QQChannel implements ImChannel {
           media: this.media,
           maxBytes: QQ_MEDIA_MAX_BYTES,
           timeoutMs: QQ_MEDIA_TIMEOUT_MS,
+          // Operator-declared local bridge only; a platform message can never widen this.
+          ...(this.mediaLoopbackOrigin === undefined ? {} : { allowLoopbackOrigin: this.mediaLoopbackOrigin }),
           ...(this.signal === undefined ? {} : { signal: this.signal }),
         }))
       } catch (error) {

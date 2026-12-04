@@ -26,7 +26,7 @@
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative as relativePath } from 'node:path'
 import {
   UNKNOWN_FIELD,
   isCommit,
@@ -82,11 +82,46 @@ export interface TavernInstallRequest {
 
 const DEFAULT_INSTALL_TIMEOUT_MS = 10 * 60 * 1000
 /**
+ * A published entry must be a plain relative POSIX path inside the package.
+ * `package.json#files` comes from a freshly cloned repository, so a hostile (or
+ * simply broken) manifest could name `../../package.json` and the checkout
+ * fallback would then write outside the installed plugin directory.
+ */
+function assertShippedEntry(entry: string): string {
+  const normalized = entry.replace(/^\.\//, '')
+  if (normalized === '') {
+    throw new Error(`refusing shipped entry '${entry}': empty path after stripping './'`)
+  }
+  if (entry.includes('\\')) {
+    throw new Error(`refusing shipped entry '${entry}': backslashes are not valid separators`)
+  }
+  if (normalized.startsWith('/')) {
+    throw new Error(`refusing shipped entry '${entry}': absolute path`)
+  }
+  if (/^[A-Za-z]:/.test(normalized)) {
+    throw new Error(`refusing shipped entry '${entry}': drive-qualified path`)
+  }
+  const segments = normalized.split('/')
+  for (const segment of segments) {
+    if (segment === '..') {
+      throw new Error(`refusing shipped entry '${entry}': '..' escapes the plugin directory`)
+    }
+    if (segment === '' || segment === '.') {
+      throw new Error(`refusing shipped entry '${entry}': empty or '.' path segment`)
+    }
+  }
+  return normalized
+}
+
+/**
  * checkout 兜底覆盖的发布文件清单：以源目录 package.json 的 `files` 数组为单一
  * 事实来源（外加 package.json 自身——stamp 与版本读取需要）。这里曾是硬编码
  * 清单，提案 0013 新增 card-workbench.mjs 时漏同步，checkout 更新只换四个
  * bundle、把旧 card-workbench.mjs 留在安装目录造成混装；运行时派生后清单
  * 与发布面不再有第二份可漂移的拷贝。
+ *
+ * The list is attacker-influenced (a cloned manifest), so every entry is
+ * validated as a relative in-package path first; see assertShippedEntry.
  */
 function shippedEntries(sourceDir: string): string[] {
   const manifest = join(sourceDir, 'package.json')
@@ -95,7 +130,19 @@ function shippedEntries(sourceDir: string): string[] {
   if (!Array.isArray(files) || files.length === 0 || !files.every((entry) => typeof entry === 'string')) {
     throw new Error("packages/plugin/package.json has no usable 'files' array")
   }
-  return [...new Set(['package.json', ...files.map((entry: string) => entry.replace(/^\.\//, ''))])]
+  return [...new Set(['package.json', ...files].map((entry: string) => assertShippedEntry(entry)))]
+}
+
+/**
+ * Last line of defence before any write: the destination must sit strictly
+ * inside `targetDir`. Checked per file (not just per entry) so a symlinked or
+ * surprising `listFiles` result cannot slip out either.
+ */
+function assertDestinationInside(targetDir: string, to: string, entry: string): void {
+  const relative = relativePath(targetDir, to)
+  if (relative === '' || relative.startsWith('..') || isAbsolute(relative)) {
+    throw new Error(`refusing to write shipped entry '${entry}' outside the plugin directory (resolved '${relative}')`)
+  }
 }
 /** Windows 上杀毒/索引器对刚落盘文件的瞬时锁：有界重试，仍失败才上抛。 */
 const FILE_LOCK_RETRY_DELAYS_MS = [20, 50, 100, 200]
@@ -538,13 +585,16 @@ export function copyShippedFiles(sourceDir: string, targetDir: string): string[]
     const stat = statSyncSafe(from)
     if (stat === null) continue
     if (!stat.isDirectory()) {
-      replaceFileAtomic(from, join(targetDir, entry))
+      const to = join(targetDir, entry)
+      assertDestinationInside(targetDir, to, entry)
+      replaceFileAtomic(from, to)
       copied.push(entry)
       continue
     }
     for (const file of listFiles(from)) {
       const relative = file.slice(from.length + 1)
       const to = join(targetDir, entry, relative)
+      assertDestinationInside(targetDir, to, `${entry}/${relative.replaceAll('\\', '/')}`)
       mkdirSync(dirname(to), { recursive: true })
       writeFileAtomic(to, readFileSync(file))
       copied.push(`${entry}/${relative.replaceAll('\\', '/')}`)

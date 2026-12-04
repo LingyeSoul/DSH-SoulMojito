@@ -21,6 +21,7 @@
  */
 
 import { INTERNAL_ERROR_MESSAGE, publicErrorMessage } from '../http/public-error.js'
+import { MOD_HTML_DEFAULT_CSP } from '../mods/http.js'
 import { readModRequestBody } from '../mods/http.js'
 import { GameBridgeError } from './sessions.js'
 import type { GamesService } from './service.js'
@@ -80,6 +81,10 @@ function sendHtml(res: GamesHttpResponse, document: string): void {
   res.setHeader('content-type', 'text/html; charset=utf-8')
   res.setHeader('cache-control', 'no-store')
   res.setHeader('x-content-type-options', 'nosniff')
+  // A meta tag cannot govern markup that precedes it; the header applies to the
+  // whole response, so a third-party view cannot dodge the policy by opening
+  // with its own script. The meta stays as the belt-and-braces copy.
+  res.setHeader('content-security-policy', MOD_HTML_DEFAULT_CSP)
   res.end(document)
 }
 

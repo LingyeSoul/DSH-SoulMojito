@@ -251,7 +251,7 @@ dsh plugin --profile web add github:LingyeSoul/DSH-SoulMojito#path:/packages/plu
 - **落地** — 「立即更新」按 `dsh plugin` → 宿主 `plugin-manager` 服务 → GitHub checkout 覆写的顺序执行，进度日志实时显示。三条路径都**需要重启 DSH**：包替换要新的 JS module generation，宿主 HMR 不监听 `node_modules`。
 - **来源降级** — `api.github.com` → `raw.githubusercontent.com` + `git ls-remote` → commits atom feed；每个 HTTP 请求在 fetch 失败后自动用系统 `curl` 重试（企业 TLS 中间人会让 node 的证书校验失败）。
 - **开关** — profile 的 `dsh-soulmojito` 行写 `checkForUpdates: false`，或设 `DSH_SOULMOJITO_DISABLE_UPDATE_CHECK=1`；`DSH_SOULMOJITO_DISABLE_CURL=1` 关闭 curl 兜底；`GITHUB_TOKEN`/`GH_TOKEN` 可提高 GitHub 限流配额。
-- **HTTP 端点** — `GET /api/dsh-soulmojito/update`（缓存快照，`?refresh=1` 穿透 TTL）、`POST .../update/check`、`POST .../update/install`（`{ "wait": false }` 立刻返回，进度轮询 `GET update`）。
+- **HTTP 端点** — `GET /api/dsh-soulmojito/update`（只读缓存快照，永不打网络；带 `?refresh` 仍回 200 但只给缓存 + `refreshIgnored` 提示，兼容旧面板）、`POST .../update/check`（强制检查）、`POST .../update/install`（`{ "wait": false }` 立刻返回，进度轮询 `GET update`）。
 
 实现细节与实测证据见 [`decisions/2026-10-05-desktop-plugin-self-update.md`](decisions/2026-10-05-desktop-plugin-self-update.md)。
 

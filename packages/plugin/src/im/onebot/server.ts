@@ -19,7 +19,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { HostLogger } from '../../host-contract.js'
 import type { ImChannel, ImChannelStatus, ImInbound, ImMediaRef, ImSendReceipt, ImTarget, OutboundPart } from '../types.js'
-import { fetchInboundMedia } from '../media-fetch.js'
+import { fetchInboundMedia, resolveImMediaLoopbackOrigin } from '../media-fetch.js'
 import type { ImMediaStore } from '../media-store.js'
 import { OneBotCodecError, oneBotMentioned, oneBotSendCall, parseOneBotMessage } from './codec.js'
 import { acceptWebSocket, type WsConnection } from './ws.js'
@@ -119,6 +119,11 @@ export class OneBotChannel implements ImChannel {
   readonly accountId: string
 
   private readonly token: string
+  /**
+   * Operator-declared local bridge origin, resolved once per channel. `undefined`
+   * means "not declared", which keeps loopback attachments rejected.
+   */
+  private readonly mediaLoopbackOrigin: URL | undefined
   private readonly router: OneBotRouterSink
   private readonly groupRequireMention: () => Promise<boolean>
   private readonly now: () => number
@@ -144,6 +149,7 @@ export class OneBotChannel implements ImChannel {
     }
     this.accountId = options.accountId
     this.token = token
+    this.mediaLoopbackOrigin = resolveImMediaLoopbackOrigin()
     this.router = options.router
     this.groupRequireMention = options.groupRequireMention
     this.now = options.now
@@ -504,6 +510,8 @@ export class OneBotChannel implements ImChannel {
           media: this.media,
           maxBytes: ONEBOT_MEDIA_MAX_BYTES,
           timeoutMs: ONEBOT_MEDIA_TIMEOUT_MS,
+          // Operator-declared local bridge only; a platform message can never widen this.
+          ...(this.mediaLoopbackOrigin === undefined ? {} : { allowLoopbackOrigin: this.mediaLoopbackOrigin }),
           ...(this.signal === undefined ? {} : { signal: this.signal }),
         }))
       } catch (error) {

@@ -68,7 +68,10 @@ describe('renderModHtmlDocument viewport integration', () => {
     )
     expect(out).toContain('.hero{height:var(--dt-viewport-height, 100vh)}')
     expect(out).toContain('style="margin:0"')
-    expect(out).toContain('<head><meta http-equiv="Content-Security-Policy"')
+    // The meta must be the document's first token: a card or Mod could otherwise
+    // place a script ahead of it, and a meta never governs markup parsed before it.
+    expect(out.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(out.indexOf('Content-Security-Policy')).toBeLessThan(out.indexOf('<html'))
     expect(out).toContain('--dt-viewport-height')
     expect(out).toContain(MOD_VIEWPORT_MESSAGE)
     expect(out).toContain('dsh-soulmojito:frontend-height')

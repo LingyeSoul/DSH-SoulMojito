@@ -242,11 +242,18 @@ export async function handleHelperApi(req: JsonRequest, res: JsonResponse, db: T
         value: await runHelperSlash(db, state, character, chatId, requireString(body?.command, 'command')),
       })
     case 'character.list':
+      // Names only: the helper token binds one character/chat, so listing is
+      // limited to the directory names and never card bodies.
       return sendJson(res, 200, { ok: true, value: { names: await db.listCharacters() } })
     case 'character.get': {
+      // The token binds the caller to one character; reading another card would
+      // let any bound iframe exfiltrate every card in the store.
       const requested = typeof body?.name === 'string' && body.name !== '' && body.name !== 'current'
         ? body.name
         : character
+      if (requested !== character) {
+        throw new HttpError(403, `helper binding is limited to character '${character}'`)
+      }
       const file = await db.getCharacter(requested)
       return sendJson(res, 200, {
         ok: true,

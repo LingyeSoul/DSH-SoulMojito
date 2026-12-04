@@ -13,8 +13,12 @@
  */
 
 import vm from 'node:vm'
+import { runFactoryBounded, TEMPLATE_EXEC_TIMEOUT_MS, TemplateExecutionTimeoutError } from './execution-budget.js'
 import { compileTemplate } from './syntax.js'
 import { BOOTSTRAP_SOURCE } from './sandbox-bootstrap.js'
+
+// Re-exported for callers that size their own waits against the render budget.
+export { TEMPLATE_EXEC_TIMEOUT_MS, TemplateExecutionTimeoutError } from './execution-budget.js'
 
 /** 这些块内的 `<%`/`%>` 转为字面量（不执行）：escape-ejs 显式保护 + 推理标签保护。 */
 export function protectBlocks(source: string): string {
@@ -589,7 +593,9 @@ function createHostEnvelope(env: Record<string, unknown>): HostEnvelope {
 const BOOTSTRAP_SCRIPT = new vm.Script(BOOTSTRAP_SOURCE, { filename: 'tavern-template-bootstrap.js' })
 
 function createSandboxRealm(env: Record<string, unknown>): SandboxRealm {
-  const context = vm.createContext(Object.create(null))
+  // `afterEvaluate` keeps promises created inside the realm on the realm's own
+  // microtask queue, which is what makes a post-await loop interruptible.
+  const context = vm.createContext(Object.create(null), { microtaskMode: 'afterEvaluate' })
   const bootstrap = BOOTSTRAP_SCRIPT.runInContext(context) as SandboxBootstrap
   const envelope = createHostEnvelope(env)
   const dispatch = createHostDispatch(envelope.state)
@@ -624,10 +630,11 @@ export async function renderSandboxed(source: string, env: Record<string, unknow
   try {
     const entry = compile(protectBlocks(source))
     const realm = createSandboxRealm(env)
-    const factory = entry.script.runInContext(realm.context) as (e: Record<string, unknown>) => Promise<unknown>
-    const result = await factory(realm.env)
+    const factory = entry.script.runInContext(realm.context, { timeout: TEMPLATE_EXEC_TIMEOUT_MS }) as (e: Record<string, unknown>) => Promise<unknown>
+    const result = await runFactoryBounded(realm.context, factory, realm.env, 'template render')
     return typeof result === 'string' ? result : String(result)
   } catch (err) {
+    if (err instanceof TemplateExecutionTimeoutError) throw err
     const where = options.where ? ` (${options.where})` : ''
     throw new Error(`template execution failed${where}: ${describeThrown(err)}`)
   }
@@ -639,8 +646,8 @@ export async function evalExpressionSandboxed(expression: string, env: Record<st
   const wrapper = `(async function (__env) { with (__env) { return await (${expression}); } })`
   const script = new vm.Script(wrapper, { filename: 'tavern-template-expr.ejs' })
   const realm = createSandboxRealm(env)
-  const factory = script.runInContext(realm.context) as (e: Record<string, unknown>) => Promise<unknown>
-  const result = await factory(realm.env)
+  const factory = script.runInContext(realm.context, { timeout: TEMPLATE_EXEC_TIMEOUT_MS }) as (e: Record<string, unknown>) => Promise<unknown>
+  const result = await runFactoryBounded(realm.context, factory, realm.env, 'template expression')
   if (typeof result === 'function') {
     throw new TypeError('template expression returned a function; functions cannot cross the template sandbox boundary')
   }

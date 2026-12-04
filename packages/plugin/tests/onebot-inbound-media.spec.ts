@@ -99,6 +99,8 @@ async function startHarness(): Promise<Harness> {
   })
   const mediaPort = await listen(mediaServer)
   const mediaUrl = `http://127.0.0.1:${mediaPort}/cat.png`
+  // 本桩就是「部署声明的本地桥」：平台消息自己不能打开 loopback。
+  process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN'] = `http://127.0.0.1:${mediaPort}`
 
   const channel = new OneBotChannel({
     accountId: ACCOUNT_ID,
@@ -135,6 +137,7 @@ async function startHarness(): Promise<Harness> {
     mediaRequests: () => mediaRequests,
     post: (body) => postWebhook(appPort, body),
     dispose: async () => {
+      delete process.env['DSH_SOULMOJITO_IM_MEDIA_ALLOW_LOOPBACK_ORIGIN']
       await channel.stop()
       await close(appServer)
       await close(mediaServer)

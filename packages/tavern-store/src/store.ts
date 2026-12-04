@@ -865,6 +865,11 @@ export class TavernStore {
       bytes = jsonBytes(encodeCharacterCardJson(card))
       kind = 'json'
     }
+    // A sanitised stem already owned by a different display name would be silently
+    // overwritten; imports keep rewriting, but only onto their own card.
+    const stem = safeFileName(card.data.name)
+    await this.assertStemFree(stem, card.data.name, 'character name', async (target) =>
+      (await this.getCharacter(target))?.card.data.name)
     const importedWorld = await this.materializeEmbeddedBook(card)
     const importedRegex = await this.importEmbeddedRegex(card)
     if (importedWorld !== undefined) {
@@ -875,7 +880,6 @@ export class TavernStore {
           ? encodeCharx(card, charxAssets!)
           : jsonBytes(encodeCharacterCardJson(card))
     }
-    const stem = safeFileName(card.data.name)
     const fileName = `${stem}.${kind}`
     await this.writeAtomic(path.join(this.root, 'characters', fileName), bytes)
     await Promise.all((['png', 'json', 'charx'] as const)
@@ -1019,6 +1023,13 @@ export class TavernStore {
     }
     const nextStem = safeFileName(card.data.name)
     const currentStem = safeFileName(name)
+    // Compare against the display name STORED in the card, not the on-disk stem:
+    // the panel addresses a card by its stem and echoes the display name back
+    // verbatim, so `Re:Zero` (stored as `Re_Zero.png`) would otherwise look like
+    // a rename on every save and become unsavable. A real title change still has
+    // to be injective — the stem comparison alone would miss names differing past
+    // the 120-character cut.
+    if (card.data.name !== current.card.data.name) assertNewFileName(card.data.name, 'character name')
     const collision = await this.getCharacter(card.data.name)
     if (collision !== undefined && nextStem !== currentStem) {
       throw new Error(`character '${card.data.name}' already exists`)
@@ -1160,8 +1171,11 @@ export class TavernStore {
   /* ----------------------------- 世界书 ----------------------------- */
 
   async putWorld(book: WorldBookIR): Promise<void> {
+    const stem = safeFileName(book.name)
+    await this.assertStemFree(stem, book.name, 'world name', (target) =>
+      this.recordedJsonName(path.join(this.root, 'worlds', `${target}.json`)))
     await this.writeAtomic(
-      path.join(this.root, 'worlds', `${safeFileName(book.name)}.json`),
+      path.join(this.root, 'worlds', `${stem}.json`),
       jsonBytes(serializeWorldInfoFile(book)),
     )
   }
@@ -1521,8 +1535,11 @@ export class TavernStore {
   /* ------------------------------ 群组 ------------------------------ */
 
   async putGroup(group: GroupIR): Promise<void> {
+    const stem = safeFileName(group.name)
+    await this.assertStemFree(stem, group.name, 'group name', (target) =>
+      this.recordedJsonName(path.join(this.root, 'groups', `${target}.json`)))
     await this.writeAtomic(
-      path.join(this.root, 'groups', `${safeFileName(group.name)}.json`),
+      path.join(this.root, 'groups', `${stem}.json`),
       jsonBytes(serializeGroupFile(group)),
     )
   }
@@ -1546,7 +1563,10 @@ export class TavernStore {
 
   /** 预设按原样 JSON 存取（含采样参数与 prompts/prompt_order 全量）。 */
   async putPreset(name: string, preset: Record<string, unknown>): Promise<void> {
-    await this.writeAtomic(path.join(this.root, 'presets', `${safeFileName(name)}.json`), jsonBytes(preset))
+    const stem = safeFileName(name)
+    await this.assertStemFree(stem, name, 'preset name', (target) =>
+      this.recordedJsonName(path.join(this.root, 'presets', `${target}.json`)))
+    await this.writeAtomic(path.join(this.root, 'presets', `${stem}.json`), jsonBytes(preset))
   }
 
   /**
@@ -1600,9 +1620,12 @@ export class TavernStore {
   /* ----------------------------- persona ----------------------------- */
 
   async putPersona(persona: Persona, avatar?: Uint8Array): Promise<void> {
-    await this.writeAtomic(path.join(this.root, 'personas', `${safeFileName(persona.name)}.json`), jsonBytes(persona))
+    const stem = safeFileName(persona.name)
+    await this.assertStemFree(stem, persona.name, 'persona name', (target) =>
+      this.recordedJsonName(path.join(this.root, 'personas', `${target}.json`)))
+    await this.writeAtomic(path.join(this.root, 'personas', `${stem}.json`), jsonBytes(persona))
     if (avatar !== undefined) {
-      await this.writeAtomic(path.join(this.root, 'personas', 'avatars', `${safeFileName(persona.name)}.png`), avatar)
+      await this.writeAtomic(path.join(this.root, 'personas', 'avatars', `${stem}.png`), avatar)
     }
   }
 
@@ -2418,6 +2441,53 @@ export class TavernStore {
     }
   }
 
+  /**
+   * A write may proceed only when no OTHER entry already owns the sanitised stem.
+   *
+   * `safeFileName` folds distinct display names onto one file (`a/b` and `a_b`),
+   * so an unchecked write can silently replace another entity. Imports keep
+   * working — rewriting a name stays allowed and a repeated import of the same
+   * name is still an overwrite — but a write onto a file whose recorded display
+   * name is different is refused. `ownerNameOf` returns the name persisted inside
+   * the occupying entry, or undefined when the format records none or the file is
+   * absent; undefined keeps the pre-existing ST overwrite because a collision
+   * cannot be proven then.
+   */
+  private async assertStemFree(
+    stem: string,
+    name: string,
+    label: string,
+    ownerNameOf: (stem: string) => Promise<string | undefined>,
+  ): Promise<void> {
+    const owner = await ownerNameOf(stem)
+    // Only a recorded name that itself claims this stem can be an alias of it; a
+    // free-form `name` field pointing elsewhere (common in raw ST world/preset
+    // files) says nothing about the destination file and must not block a write.
+    if (owner === undefined || owner === name || safeFileName(owner) !== stem) return
+    throw new Error(
+      `${label} '${name}' collides with existing entry '${owner}': both names sanitise to the file name '${stem}'`,
+    )
+  }
+
+  /**
+   * Display name recorded at the top level of a JSON entry file (groups,
+   * personas, and world/preset files that carry one). Missing or unreadable files
+   * return undefined; the write itself surfaces any corruption that matters.
+   */
+  private async recordedJsonName(file: string): Promise<string | undefined> {
+    const bytes = await this.tryRead(file)
+    if (bytes === undefined) return undefined
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(Buffer.from(bytes).toString('utf8'))
+    } catch {
+      return undefined
+    }
+    if (typeof parsed !== 'object' || parsed === null || !('name' in parsed)) return undefined
+    const name = parsed.name
+    return typeof name === 'string' ? name : undefined
+  }
+
   private async tryRead(file: string): Promise<Uint8Array | undefined> {
     try {
       return new Uint8Array(await fs.readFile(file))
@@ -2859,6 +2929,33 @@ export function safeFileName(name: string): string {
   // the chats directory itself, wiping every chat.
   if (cleaned === '.' || cleaned === '..') throw new Error(`invalid file name '${name}'`)
   return cleaned.length > 0 ? cleaned.slice(0, 120) : '_unnamed'
+}
+
+/**
+ * Validates a caller-supplied name for an explicit RENAME or creation write.
+ *
+ * `safeFileName` rewrites names for READ compatibility with data already on disk,
+ * which makes it non-injective: `a/b` and `a_b` address the same file, two names
+ * differing past the 120-character cut collide, and a name of only dots or spaces
+ * still yields a file. A rename moves an existing entity onto a new file, so the
+ * new name must be the caller's name verbatim; this accepts only then, and also
+ * rejects the terminal `.` that `safeFileName` passes through unchanged.
+ *
+ * Not used for imports: a third-party card or book whose display name contains
+ * `/` or `?` must still land somewhere, and `assertStemFree` protects the file it
+ * lands on instead.
+ */
+export function assertNewFileName(name: string, label: string): string {
+  const stem = safeFileName(name)
+  const reason = stem !== name
+    ? 'it must be 1-120 characters, must not contain \\ / : * ? " < > | or control characters, and must not start or end with a space'
+    : name.endsWith('.')
+      ? 'it must not end with a dot'
+      : undefined
+  if (reason !== undefined) {
+    throw new Error(`${label} '${name}' is not a safe file name: ${reason}`)
+  }
+  return stem
 }
 
 /** Session world overlay file: `{ version: 1, worlds: { [worldName]: WorldBookIR } }`. */

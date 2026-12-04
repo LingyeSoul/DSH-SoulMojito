@@ -119,12 +119,21 @@ function textOfLogArgs(args: readonly unknown[]): string {
 }
 
 /**
- * 面板日志的路径脱敏：宿主日志经常带绝对路径（SDK 入口、媒体文件、token 文件），
- * 而 `GET im/logs` 是给浏览器读的。用户名与目录结构不该越过这条线，替换成
- * `<path>`；URL（`https://host/path`）不会被误伤——斜杠前是 `:`。
+ * 面板日志的脱敏：宿主日志经常带绝对路径（SDK 入口、媒体文件、token 文件）与
+ * 平台响应体（可能回显 token），而 `GET im/logs` 是给浏览器读的。
  *
- * 覆盖：带引号/括号前缀的 Windows 与 POSIX 路径、正反斜杠盘符、UNC（`\\host` 与
- * `//host`）、以及「引号包起来的带空格路径」（`'C:\Program Files\x.txt'`）。
+ * 顺序有讲究：先路径，再凭据，最后截断（截断在 `createImLog.note` 里）。路径规则
+ * 先跑，`<path>` 占位符不会被凭据规则二次处理；URL（`https://host/path`）不会被
+ * 误伤——斜杠前是 `:`。
+ *
+ * 凭据覆盖：
+ * - query/表单/JSON 里的 `access_token|token|api_key|apikey|key|secret|sign|
+ *   signature|ticket|password` 值（支持引号包裹与 `Bearer` 前缀）；
+ * - `Bearer <token>` 认证头；
+ * - `sk-[A-Za-z0-9]{16,}` 形态的厂商密钥。
+ *
+ * 路径覆盖：带引号/括号前缀的 Windows 与 POSIX 路径、正反斜杠盘符、UNC
+ * （`\\host` 与 `//host`）、以及「引号包起来的带空格路径」（`'C:\Program Files\x.txt'`）。
  */
 export function redactLogText(text: string): string {
   return text
@@ -134,4 +143,26 @@ export function redactLogText(text: string): string {
     .replace(/\\\\[^\s'"`,;)]+/g, '<path>')
     .replace(/(^|[\s"'`(=~])\/\/[^\s'"`,;)]+/g, (_match, prefix: string) => `${prefix}<path>`)
     .replace(/(^|[\s"'`(=~])\/(?:[^\s/'"`,;)]+\/)+[^\s/'"`,;)]*/g, (_match, prefix: string) => `${prefix}<path>`)
+    // Authorization: Bearer <token>（大小写不敏感；先于通用键值规则，免得只抹掉 "Bearer"）。
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, (_match, scheme: string) => `${scheme}<redacted>`)
+    // 厂商密钥形态：sk- 后至少 16 位。
+    .replace(/\bsk-[A-Za-z0-9]{16,}/g, 'sk-<redacted>')
+    // query/JSON/form 里的敏感键 → 值。<key> 可能是引号包住的 JSON 键；左边
+    // 界防止 "monkey=1" 这类普通单词被从中截断。
+    .replace(
+      /(^|[^A-Za-z0-9])(["']?)(access_token|api_key|apikey|password|secret|signature|sign|ticket|token|key)\2(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s&,;"'`})]+))/gi,
+      (
+        _match,
+        boundary: string,
+        quote: string,
+        name: string,
+        separator: string,
+        doubleQuoted: string | undefined,
+        singleQuoted: string | undefined,
+        bare: string | undefined,
+      ) => {
+        const wrapped = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : ''
+        return `${boundary}${quote}${name}${quote}${separator}${wrapped}<redacted>${wrapped}`
+      },
+    )
 }

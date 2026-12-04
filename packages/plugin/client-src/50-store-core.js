@@ -159,6 +159,33 @@
       return body
     }
 
+    // Session-open write: the workspace directories and the regex ownership
+    // migration live behind `POST bootstrap/init`; the GET stays side-effect
+    // free so a cross-site image or navigation cannot drive them. Fired once per
+    // panel session (a 5s bootstrap poll must not re-run the migration) and
+    // awaited on that first refresh, which keeps the old guarantee that the
+    // workspace paths in the payload exist by the time a consumer reads them.
+    let bootstrapInitPromise = null
+
+    function ensureBootstrapInit() {
+      if (bootstrapInitPromise) return bootstrapInitPromise
+      bootstrapInitPromise = api('bootstrap/init', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+        .then(() => undefined)
+        .catch((cause) => {
+          // Drop the memo so the next bootstrap refresh retries: a transient store
+          // failure must not disable the session-open writes until a page reload.
+          bootstrapInitPromise = null
+          // Older host without the init route ran the migration inside GET, so
+          // there is nothing to retry and nothing to report.
+          if (cause?.status === 404) return undefined
+          // The GET payload is already authoritative for rendering; an init
+          // failure must not reach the panel's error channel.
+          console.warn('dsh-soulmojito: bootstrap init failed', cause)
+          return undefined
+        })
+      return bootstrapInitPromise
+    }
+
     async function refreshBootstrap() {
       try {
         const result = await api('bootstrap')
@@ -166,6 +193,8 @@
         // Mod 声明分区跟随 bootstrap（§3.5）：签名变化时重建注册（加载/停用/
         // 标题改动都会反映到导航）。update 之后调用——组件读取的是新 snapshot。
         syncModPanelSections(result)
+        // After the read, never before: a failing init must not blank the panel.
+        await ensureBootstrapInit()
         return result
       } catch (cause) {
         update({ loading: false, error: cause instanceof Error ? cause.message : String(cause) })
@@ -213,8 +242,10 @@
     // 自更新三件套：读快照（宿主缓存结论，默认不打网络）、强制检查、开始安装。
     // 安装可能跑几十秒（pnpm add），宿主在 install 里维护进度日志，客户端按
     // 1.5s 轮询快照即可看到阶段与日志，不需要 SSE。
-    async function loadUpdateSnapshot(refresh) {
-      const result = await api(refresh === true ? 'update?refresh=1' : 'update')
+    // 缓存读永远不带 `?refresh`：GET 不允许触发外部检查（跨站 img/导航可达），
+    // 「立即检查」走 requestUpdateCheck 的 POST update/check。
+    async function loadUpdateSnapshot() {
+      const result = await api('update')
       return result.update || null
     }
 

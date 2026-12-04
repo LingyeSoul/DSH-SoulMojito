@@ -381,10 +381,18 @@ describe('mod http path whitelist', () => {
 
   it('injects the CSP meta into html documents (attribute-escaped)', () => {
     const injected = renderModHtmlDocument('<html><head><title>x</title></head><body>hi</body></html>', "default-src 'none'")
-    expect(injected.startsWith('<html><head><meta http-equiv="Content-Security-Policy" content="default-src &#x27;none&#x27;"')).toBe(false)
-    expect(injected).toContain('<head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'">')
+    // The meta is the document's first token: a Mod document could otherwise open
+    // with a script that the injected policy never governs.
+    // Attribute escaping covers `&` and `"` only, so the directive text keeps its
+    // single quotes verbatim.
+    expect(injected.startsWith('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">')).toBe(true)
+    expect(injected.indexOf('Content-Security-Policy')).toBeLessThan(injected.indexOf('<html'))
     expect(renderModHtmlDocument('bare fragment', 'a"b')).toContain('content="a&quot;b"')
-    expect(renderModHtmlDocument('bare', 'csp')).toContain('<!doctype html><html><head><meta charset="utf-8">')
+    const bare = renderModHtmlDocument('bare', 'csp')
+    // A skeleton keeps the doctype first (standards mode) and the policy second:
+    // nothing executable may precede the meta.
+    expect(bare.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(bare).toContain('<html><head><meta charset="utf-8">')
   })
 
   // A-2：console reporter 与 CSP meta 同机制注入到所有 mod HTML 出口。

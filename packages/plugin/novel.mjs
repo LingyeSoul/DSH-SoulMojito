@@ -3713,6 +3713,14 @@ function safeFileName(name2) {
   if (cleaned === "." || cleaned === "..") throw new Error(`invalid file name '${name2}'`);
   return cleaned.length > 0 ? cleaned.slice(0, 120) : "_unnamed";
 }
+function assertNewFileName(name2, label) {
+  const stem = safeFileName(name2);
+  const reason = stem !== name2 ? 'it must be 1-120 characters, must not contain \\ / : * ? " < > | or control characters, and must not start or end with a space' : name2.endsWith(".") ? "it must not end with a dot" : void 0;
+  if (reason !== void 0) {
+    throw new Error(`${label} '${name2}' is not a safe file name: ${reason}`);
+  }
+  return stem;
+}
 function parseChatWorldsFile(file, bytes) {
   let parsed;
   try {
@@ -4183,12 +4191,13 @@ var init_store = __esm({
           bytes = jsonBytes(encodeCharacterCardJson2(card));
           kind = "json";
         }
+        const stem = safeFileName(card.data.name);
+        await this.assertStemFree(stem, card.data.name, "character name", async (target) => (await this.getCharacter(target))?.card.data.name);
         const importedWorld = await this.materializeEmbeddedBook(card);
         const importedRegex = await this.importEmbeddedRegex(card);
         if (importedWorld !== void 0) {
           bytes = kind === "png" ? encodeCharacterCardPng(card, bytes) : kind === "charx" ? encodeCharx(card, charxAssets) : jsonBytes(encodeCharacterCardJson2(card));
         }
-        const stem = safeFileName(card.data.name);
         const fileName = `${stem}.${kind}`;
         await this.writeAtomic(path.join(this.root, "characters", fileName), bytes);
         await Promise.all(["png", "json", "charx"].filter((other) => other !== kind).map((other) => fs2.rm(path.join(this.root, "characters", `${stem}.${other}`), { force: true })));
@@ -4308,6 +4317,7 @@ var init_store = __esm({
         }
         const nextStem = safeFileName(card.data.name);
         const currentStem = safeFileName(name2);
+        if (card.data.name !== current.card.data.name) assertNewFileName(card.data.name, "character name");
         const collision = await this.getCharacter(card.data.name);
         if (collision !== void 0 && nextStem !== currentStem) {
           throw new Error(`character '${card.data.name}' already exists`);
@@ -4420,8 +4430,10 @@ var init_store = __esm({
       }
       /* ----------------------------- 世界书 ----------------------------- */
       async putWorld(book) {
+        const stem = safeFileName(book.name);
+        await this.assertStemFree(stem, book.name, "world name", (target) => this.recordedJsonName(path.join(this.root, "worlds", `${target}.json`)));
         await this.writeAtomic(
-          path.join(this.root, "worlds", `${safeFileName(book.name)}.json`),
+          path.join(this.root, "worlds", `${stem}.json`),
           jsonBytes(serializeWorldInfoFile(book))
         );
       }
@@ -4728,8 +4740,10 @@ var init_store = __esm({
       }
       /* ------------------------------ 群组 ------------------------------ */
       async putGroup(group2) {
+        const stem = safeFileName(group2.name);
+        await this.assertStemFree(stem, group2.name, "group name", (target) => this.recordedJsonName(path.join(this.root, "groups", `${target}.json`)));
         await this.writeAtomic(
-          path.join(this.root, "groups", `${safeFileName(group2.name)}.json`),
+          path.join(this.root, "groups", `${stem}.json`),
           jsonBytes(serializeGroupFile(group2))
         );
       }
@@ -4748,7 +4762,9 @@ var init_store = __esm({
       /* ------------------------------ 预设 ------------------------------ */
       /** 预设按原样 JSON 存取（含采样参数与 prompts/prompt_order 全量）。 */
       async putPreset(name2, preset) {
-        await this.writeAtomic(path.join(this.root, "presets", `${safeFileName(name2)}.json`), jsonBytes(preset));
+        const stem = safeFileName(name2);
+        await this.assertStemFree(stem, name2, "preset name", (target) => this.recordedJsonName(path.join(this.root, "presets", `${target}.json`)));
+        await this.writeAtomic(path.join(this.root, "presets", `${stem}.json`), jsonBytes(preset));
       }
       /**
        * 导入预设：原样落盘后把 `extensions.regex_scripts`（ST preset-scoped regex
@@ -4790,9 +4806,11 @@ var init_store = __esm({
       }
       /* ----------------------------- persona ----------------------------- */
       async putPersona(persona, avatar) {
-        await this.writeAtomic(path.join(this.root, "personas", `${safeFileName(persona.name)}.json`), jsonBytes(persona));
+        const stem = safeFileName(persona.name);
+        await this.assertStemFree(stem, persona.name, "persona name", (target) => this.recordedJsonName(path.join(this.root, "personas", `${target}.json`)));
+        await this.writeAtomic(path.join(this.root, "personas", `${stem}.json`), jsonBytes(persona));
         if (avatar !== void 0) {
-          await this.writeAtomic(path.join(this.root, "personas", "avatars", `${safeFileName(persona.name)}.png`), avatar);
+          await this.writeAtomic(path.join(this.root, "personas", "avatars", `${stem}.png`), avatar);
         }
       }
       /**
@@ -5483,6 +5501,43 @@ var init_store = __esm({
           if (cause.code === "ENOENT") return [];
           throw cause;
         }
+      }
+      /**
+       * A write may proceed only when no OTHER entry already owns the sanitised stem.
+       *
+       * `safeFileName` folds distinct display names onto one file (`a/b` and `a_b`),
+       * so an unchecked write can silently replace another entity. Imports keep
+       * working — rewriting a name stays allowed and a repeated import of the same
+       * name is still an overwrite — but a write onto a file whose recorded display
+       * name is different is refused. `ownerNameOf` returns the name persisted inside
+       * the occupying entry, or undefined when the format records none or the file is
+       * absent; undefined keeps the pre-existing ST overwrite because a collision
+       * cannot be proven then.
+       */
+      async assertStemFree(stem, name2, label, ownerNameOf) {
+        const owner = await ownerNameOf(stem);
+        if (owner === void 0 || owner === name2 || safeFileName(owner) !== stem) return;
+        throw new Error(
+          `${label} '${name2}' collides with existing entry '${owner}': both names sanitise to the file name '${stem}'`
+        );
+      }
+      /**
+       * Display name recorded at the top level of a JSON entry file (groups,
+       * personas, and world/preset files that carry one). Missing or unreadable files
+       * return undefined; the write itself surfaces any corruption that matters.
+       */
+      async recordedJsonName(file) {
+        const bytes = await this.tryRead(file);
+        if (bytes === void 0) return void 0;
+        let parsed;
+        try {
+          parsed = JSON.parse(Buffer.from(bytes).toString("utf8"));
+        } catch {
+          return void 0;
+        }
+        if (typeof parsed !== "object" || parsed === null || !("name" in parsed)) return void 0;
+        const name2 = parsed.name;
+        return typeof name2 === "string" ? name2 : void 0;
       }
       async tryRead(file) {
         try {
@@ -10069,6 +10124,44 @@ var init_api = __esm({
   }
 });
 
+// packages/tavern-template/src/execution-budget.ts
+import vm from "node:vm";
+var SETTLE_DRIVER_SOURCE, SETTLE_DRIVER, DRAIN_SCRIPT;
+var init_execution_budget = __esm({
+  "packages/tavern-template/src/execution-budget.ts"() {
+    "use strict";
+    SETTLE_DRIVER_SOURCE = `(function () {
+  var job = __dshTemplateJob
+  var env = __dshTemplateEnv
+  var report = __dshTemplateReport
+  delete __dshTemplateJob
+  delete __dshTemplateEnv
+  delete __dshTemplateReport
+  var settled = false
+  function finish(ok, value, error) {
+    if (settled) return
+    settled = true
+    report(ok ? 1 : 0, value, error)
+  }
+  try {
+    var result = job(env)
+    if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof result.then === 'function') {
+      result.then(
+        function (value) { finish(1, value, null) },
+        function (error) { finish(0, null, error) },
+      )
+    } else {
+      finish(1, result, null)
+    }
+  } catch (error) {
+    finish(0, null, error)
+  }
+})()`;
+    SETTLE_DRIVER = new vm.Script(SETTLE_DRIVER_SOURCE, { filename: "tavern-template-driver.js" });
+    DRAIN_SCRIPT = new vm.Script("void 0", { filename: "tavern-template-drain.js" });
+  }
+});
+
 // packages/tavern-template/src/syntax.ts
 var init_syntax = __esm({
   "packages/tavern-template/src/syntax.ts"() {
@@ -10610,14 +10703,16 @@ var init_sandbox_bootstrap = __esm({
 });
 
 // packages/tavern-template/src/runtime.ts
-import vm from "node:vm";
+import vm2 from "node:vm";
 var BOOTSTRAP_SCRIPT;
 var init_runtime = __esm({
   "packages/tavern-template/src/runtime.ts"() {
     "use strict";
+    init_execution_budget();
     init_syntax();
     init_sandbox_bootstrap();
-    BOOTSTRAP_SCRIPT = new vm.Script(BOOTSTRAP_SOURCE, { filename: "tavern-template-bootstrap.js" });
+    init_execution_budget();
+    BOOTSTRAP_SCRIPT = new vm2.Script(BOOTSTRAP_SOURCE, { filename: "tavern-template-bootstrap.js" });
   }
 });
 
@@ -11474,7 +11569,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("e855436") : void 0;
+  const commit = true ? normalizeCommit("024b2de") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {

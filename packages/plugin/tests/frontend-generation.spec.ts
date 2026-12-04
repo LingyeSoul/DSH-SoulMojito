@@ -19,10 +19,29 @@ import {
 import { decideCustomApiTarget } from '../src/frontend-target-policy.js'
 
 const API_KEY = 'test-key-6b0f'
+const LOOPBACK_ENV = 'DSH_SOULMOJITO_FRONTEND_LOOPBACK_ORIGIN'
 let server: Server
 let baseUrl = ''
+let loopbackOrigin = ''
 let lastChatRequest: unknown = null
 let chatResponse: unknown = { choices: [{ message: { content: 'generated text' } }] }
+
+/**
+ * Loopback is an operator-only opt-in, so the integration tests declare their
+ * local server as the deployment's loopback origin and every policy test states
+ * its own value explicitly instead of relying on ambient environment state.
+ */
+async function withLoopbackOriginAsync<T>(origin: string | undefined, run: () => Promise<T>): Promise<T> {
+  const previous = process.env[LOOPBACK_ENV]
+  if (origin === undefined) delete process.env[LOOPBACK_ENV]
+  else process.env[LOOPBACK_ENV] = origin
+  try {
+    return await run()
+  } finally {
+    if (previous === undefined) delete process.env[LOOPBACK_ENV]
+    else process.env[LOOPBACK_ENV] = previous
+  }
+}
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -75,10 +94,15 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('test server has no port')
-  baseUrl = `http://127.0.0.1:${address.port}/v1`
+  loopbackOrigin = `http://127.0.0.1:${address.port}`
+  baseUrl = `${loopbackOrigin}/v1`
+  // The local test server is the deployment's declared loopback proxy; without
+  // this the bridge correctly refuses every loopback destination.
+  process.env[LOOPBACK_ENV] = loopbackOrigin
 })
 
 afterAll(async () => {
+  delete process.env[LOOPBACK_ENV]
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error === undefined ? resolve() : reject(error)))
   })
@@ -179,22 +203,56 @@ describe('frontend generation bridge', () => {
 })
 
 describe('custom API destination policy', () => {
-  it('allows public HTTPS hosts and explicit loopback proxies', () => {
+  const OPT_OUT = { allowLoopback: false }
+  const OPT_IN = { allowLoopback: true }
+
+  it('allows public HTTPS hosts', () => {
     for (const raw of ['https://api.example.com/v1', 'https://example.test/v1']) {
-      expect(decideCustomApiTarget(new URL(raw))).toEqual({
+      expect(decideCustomApiTarget(new URL(raw), OPT_OUT)).toEqual({
         allowed: true,
         hostname: new URL(raw).hostname,
         loopback: false,
       })
     }
-    for (const raw of [
+  })
+
+  it('denies loopback by default and allows it only with the operator opt-in', () => {
+    const loopbackUrls = [
       'http://localhost:8181/v1',
       'http://127.0.0.1:8181/v1',
       'http://[::1]:8181/v1',
       'https://localhost/v1',
-    ]) {
-      expect(decideCustomApiTarget(new URL(raw))).toMatchObject({ allowed: true, loopback: true })
+    ]
+    for (const raw of loopbackUrls) {
+      // Default: a card-supplied loopback URL must not reach a local port.
+      expect(decideCustomApiTarget(new URL(raw), OPT_OUT)).toMatchObject({
+        allowed: false,
+        reason: 'loopback-blocked',
+        hostname: new URL(raw).hostname,
+      })
+      // Operator opt-in: the documented local proxy feature keeps working.
+      expect(decideCustomApiTarget(new URL(raw), OPT_IN)).toMatchObject({ allowed: true, loopback: true })
     }
+  })
+
+  it('never lets a card reach loopback without the deployment declaring it', async () => {
+    await withLoopbackOriginAsync(undefined, async () => {
+      await expect(listCustomApiModels({ apiurl: baseUrl, key: API_KEY })).rejects.toMatchObject({
+        code: 'TAVERN_FRONTEND_TARGET_BLOCKED',
+        reason: 'loopback-blocked',
+      })
+    })
+  })
+
+  it('reaches only the declared loopback origin, not any loopback port', async () => {
+    const otherPort = new URL(baseUrl)
+    otherPort.port = String(Number(otherPort.port) + 1)
+    await withLoopbackOriginAsync(loopbackOrigin, async () => {
+      await expect(listCustomApiModels({ apiurl: otherPort.toString(), key: API_KEY })).rejects.toMatchObject({
+        reason: 'loopback-blocked',
+      })
+      await expect(listCustomApiModels({ apiurl: baseUrl, key: API_KEY })).resolves.toEqual(['model-a', 'model-b'])
+    })
   })
 
   it('lets a public HTTPS target pass the policy into request validation', async () => {
@@ -223,7 +281,7 @@ describe('custom API destination policy', () => {
       ['https://[2001:db8::1]/v1', 'private-address'],
     ]
     for (const [raw, reason] of blocked) {
-      expect(decideCustomApiTarget(new URL(raw))).toMatchObject({ allowed: false, reason })
+      expect(decideCustomApiTarget(new URL(raw), OPT_IN)).toMatchObject({ allowed: false, reason })
     }
   })
 
@@ -238,8 +296,15 @@ describe('custom API destination policy', () => {
       ['https://gateway.localhost/v1', 'private-hostname'],
     ]
     for (const [raw, reason] of blocked) {
-      expect(decideCustomApiTarget(new URL(raw))).toMatchObject({ allowed: false, reason })
+      expect(decideCustomApiTarget(new URL(raw), OPT_OUT)).toMatchObject({ allowed: false, reason })
     }
+  })
+
+  it('never substitutes an operator/host key for a keyless request', async () => {
+    // The bridge only ever forwards the card-supplied key. A request without one
+    // must arrive with no Authorization header at all, so no host credential can
+    // be paired with a card-chosen host.
+    await expect(listCustomApiModels({ apiurl: baseUrl })).rejects.toThrow('HTTP 401')
   })
 
   it('rejects a private endpoint with a structured error before fetching', async () => {

@@ -424,11 +424,34 @@ function directoryNameOf(directory: string): string {
   return parts.at(-1) ?? directory
 }
 
-/** view.html 静态检查（§4.6）：无外链 script/样式与网络调用字样。 */
+/**
+ * view.html static check (§4.6): the package must be self-contained.
+ *
+ * The check is a pure string gate on purpose, but it has to model the sink it
+ * guards: the CSP is a meta tag injected into this document, so anything that
+ * can run or navigate before that meta would execute with no policy. Each rule
+ * below therefore names one shape that reaches the network or leaves the sandbox,
+ * and the message is what the panel shows to the package author.
+ */
 export function staticViewCheck(viewHtml: string): string | undefined {
-  if (/src\s*=\s*["']https?:/i.test(viewHtml)) return '包含外链 script/资源（必须自包含）'
-  if (/href\s*=\s*["']https?:/i.test(viewHtml)) return '包含外链样式/链接（必须自包含）'
+  if (/src\s*=\s*["']?https?:/i.test(viewHtml)) return '包含外链 script/资源（必须自包含）'
+  if (/href\s*=\s*["']?https?:/i.test(viewHtml)) return '包含外链样式/链接（必须自包含）'
+  // Protocol-relative (`//host/x`) resolves against the host scheme and is a
+  // plain remote script; the scheme-anchored rules above never match it.
+  if (/(?:src|href)\s*=\s*["']?\/\//i.test(viewHtml)) return '包含协议相对外链资源（必须自包含）'
   if (viewHtml.includes('fetch(')) return '包含 fetch 网络调用（connect-src \'none\' 纪律）'
+  if (/<meta\b[^>]*http-equiv\s*=\s*["']?refresh/i.test(viewHtml)) return '包含 meta refresh 自导航（沙箱只能原地渲染）'
+  if (/<\w+[^>]*\ssrcdoc\s*=/i.test(viewHtml)) return '包含 srcdoc 内联文档（必须自包含且不嵌套）'
+  // Inline handlers are scripts that the CSP meta cannot precede.
+  if (/<[a-z][^>]*\son[a-z]+\s*=/i.test(viewHtml)) return '包含内联事件处理器（脚本必须走 CSP 覆盖的 <script>）'
+  // Navigating away leaves the sandbox (CSP has no navigation directive and the
+  // frame is `allow-scripts`). Property READS (`location.search`, `location.href`
+  // as a value) stay legal: the builtin views read the bridge token from the
+  // query string.
+  if (/(?:\bwindow\s*\.\s*)?\blocation\s*=(?!\s*=)/.test(viewHtml)) return '包含 location 赋值自导航（沙箱只能原地渲染）'
+  if (/\blocation\s*\.\s*(?:href|hash|pathname|search)\s*=(?!\s*=)/.test(viewHtml)) return '包含 location 属性赋值自导航（沙箱只能原地渲染）'
+  if (/\blocation\s*\.\s*(?:assign|replace|reload)\s*\(/.test(viewHtml)) return '包含 location 方法自导航（沙箱只能原地渲染）'
+  if (/javascript\s*:/i.test(viewHtml)) return '包含 javascript: 链接（脚本必须走 CSP 覆盖的 <script>）'
   return undefined
 }
 
