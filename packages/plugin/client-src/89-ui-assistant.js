@@ -118,7 +118,7 @@
 
     function tavernAssistantRenderSlot(name, props) {
       if (name === 'conversation.chat.reasoning.body') {
-        return h(MarkdownText, { text: props?.text || '' })
+        return h(HostMarkdownText, { text: props?.text || '' })
       }
       if (name === 'conversation.chat.message.images') {
         return h(TavernAssistantImages, {

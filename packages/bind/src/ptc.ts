@@ -4,9 +4,13 @@
  * PTC has two host-facing shapes:
  * - DSH 0.2.1: `ctx.tools.presentAs('ptc')` plus `modeFor` / `sdkSection` /
  *   `collapseSection` (the retired `dsh-agent-tool-presentation` row).
- * - DSH 0.2.2+: the first-party `@deepseek-ai/dsh-tool-executor-ptc` plugin is
+ * - DSH 0.2.2: the first-party `@deepseek-ai/dsh-tool-executor-ptc` plugin is
  *   mounted in the agent scope; it calls `ctx.tools.setExecutor()` and
  *   contributes the `tools:ptc-only` / `tools:sdk` prompt sections itself.
+ * - DSH 0.3.0+: `@deepseek-ai/dsh-tool-registry-ptc` selects a per-scope tool
+ *   root (`ctx.tools.setRoot()`) and registers `tools:ptc-only` / `tools:sdk`
+ *   on the scoped system prompt; the selected root renders the SDK from a
+ *   captured model `ToolStep`.
  *
  * This module owns every host-specific detail: capability probing, module
  * loading through the host package resolver (`importHostPackage`), mounting/
@@ -21,10 +25,20 @@ import { importHostPackage } from './host-package.js'
 const SDK_LANGUAGES: readonly string[] = ['typescript', 'python']
 
 const PTC_EXECUTOR_SPECIFIER = '@deepseek-ai/dsh-tool-executor-ptc'
+const PTC_ROOT_SPECIFIER = '@deepseek-ai/dsh-tool-registry-ptc'
+const PTC_NATIVE_SPECIFIER = '@deepseek-ai/dsh-tool-registry-native'
 const PTC_ONLY_SECTION = 'tools:ptc-only'
 const TOOLS_SDK_SECTION = 'tools:sdk'
 
-export type PtcHostSeam = 'presentation' | 'executor'
+// Mirrors @deepseek-ai/dsh-tool-registry-ptc's PTC_ONLY_INSTRUCTION, which the
+// plugin's complete prompt section must re-emit because `complete: true` drops
+// the host section.
+const PTC_ONLY_INSTRUCTION = '`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.'
+
+/** Native root restored for a scope after PTC unmounts on the 0.3.0 seam. */
+const restoredNativeByScope = new WeakMap<object, PtcDisposable>()
+
+export type PtcHostSeam = 'presentation' | 'executor' | 'root'
 
 export interface PtcHostCapabilities {
   readonly available: boolean
@@ -53,6 +67,16 @@ interface PtcExecutorTools {
     has?: (scope: object) => boolean
     delete?: (scope: object) => boolean
   }
+}
+
+interface PtcRootTools {
+  setRoot?: (registry: unknown) => unknown
+  selectBaseRoot?: (scope: unknown) => unknown
+}
+
+interface PtcRootRegistryLike {
+  declaredBy?: (toolStep: unknown) => boolean
+  renderSdk?: (toolStep: unknown) => string
 }
 
 interface PtcPromptSection {
@@ -119,6 +143,12 @@ function hasExecutorSeam(ctx: PtcHostContext | undefined, seam: PtcExecutorTools
     && typeof scoped?.delete === 'function'
 }
 
+function hasRootSeam(ctx: PtcHostContext | undefined, seam: PtcRootTools | undefined): boolean {
+  return typeof ctx?.plugin === 'function'
+    && typeof seam?.setRoot === 'function'
+    && typeof seam?.selectBaseRoot === 'function'
+}
+
 /**
  * Probe PTC support without loading the executor module.
  *
@@ -130,19 +160,24 @@ export function inspectPtcCapabilities(ctx: PtcHostContext | undefined): PtcHost
   const tools = toolsOf(ctx)
   const presentation = tools as PtcPresentationTools | undefined
   const executor = tools as PtcExecutorTools | undefined
+  const root = tools as PtcRootTools | undefined
   const reasons: string[] = []
   const presentationSeam = hasPresentationSeam(ctx, presentation)
   const executorSeam = hasExecutorSeam(ctx, executor)
+  const rootSeam = hasRootSeam(ctx, root)
   let seam: PtcHostSeam | undefined
   if (presentationSeam) {
     seam = 'presentation'
   } else if (executorSeam) {
     seam = 'executor'
+  } else if (rootSeam) {
+    seam = 'root'
   } else {
     reasons.push(
-      'the host exposes neither the 0.2.1 tool presentation seam (tools.presentAs) '
-      + 'nor the 0.2.2 PTC executor seam (tools.setExecutor plus a loadable @deepseek-ai/dsh-tool-executor-ptc); '
-      + 'use a DSH host that ships the PTC tool executor or keep PTC mode off',
+      'the host exposes neither the 0.2.1 tool presentation seam (tools.presentAs), '
+      + 'the 0.2.2 PTC executor seam (tools.setExecutor plus a loadable @deepseek-ai/dsh-tool-executor-ptc), '
+      + 'nor the 0.3.0 PTC root registry seam (tools.setRoot plus a loadable @deepseek-ai/dsh-tool-registry-ptc); '
+      + 'use a DSH host that ships the PTC tool registry or keep PTC mode off',
     )
   }
   const runtime = ctx?.get?.('ptcRuntime') as PtcRuntimeLike | undefined
@@ -166,19 +201,21 @@ export function inspectPtcCapabilities(ctx: PtcHostContext | undefined): PtcHost
  */
 export async function inspectPtcCapabilitiesAsync(ctx: PtcHostContext | undefined): Promise<PtcHostCapabilities> {
   const capabilities = inspectPtcCapabilities(ctx)
-  if (!capabilities.available || capabilities.seam !== 'executor') return capabilities
+  if (!capabilities.available || capabilities.seam === 'presentation') return capabilities
+  const specifier = capabilities.seam === 'root' ? PTC_ROOT_SPECIFIER : PTC_EXECUTOR_SPECIFIER
   try {
-    await loadPtcExecutorModule()
+    if (capabilities.seam === 'root') await importHostPackage<unknown>(PTC_ROOT_SPECIFIER)
+    else await loadPtcExecutorModule()
     return capabilities
   } catch (error) {
     return {
       available: false,
       reasons: [
         ...capabilities.reasons,
-        `the host package resolver cannot import ${PTC_EXECUTOR_SPECIFIER}: ${messageOf(error)}`,
+        `the host package resolver cannot import ${specifier}: ${messageOf(error)}`,
       ],
       ...(capabilities.language === undefined ? {} : { language: capabilities.language }),
-      seam: 'executor',
+      ...(capabilities.seam === undefined ? {} : { seam: capabilities.seam }),
     }
   }
 }
@@ -200,6 +237,9 @@ export async function mountPtc(ctx: PtcHostContext, scopeKey: object): Promise<P
   }
   if (capabilities.seam === 'executor') {
     return mountExecutor(ctx, scopeKey)
+  }
+  if (capabilities.seam === 'root') {
+    return mountRoot(ctx, scopeKey)
   }
   throw new Error('PTC is unavailable: the host exposes no recognized PTC seam')
 }
@@ -282,8 +322,84 @@ async function mountExecutor(ctx: PtcHostContext, scopeKey: object): Promise<Ptc
   }
 }
 
+async function mountRoot(ctx: PtcHostContext, scopeKey: object): Promise<PtcMount> {
+  const tools = toolsOf(ctx) as PtcRootTools | undefined
+  if (tools === undefined) throw new Error('the host exposes no tools service')
+  const pendingNative = restoredNativeByScope.get(scopeKey)
+  if (pendingNative !== undefined) {
+    restoredNativeByScope.delete(scopeKey)
+    try {
+      await pendingNative.dispose?.()
+    } catch (error) {
+      throw new Error(`the restored native tool root could not be released before mounting PTC: ${messageOf(error)}`)
+    }
+  }
+  let module: unknown
+  let nativeModule: unknown
+  try {
+    module = await importHostPackage<unknown>(PTC_ROOT_SPECIFIER)
+    nativeModule = await importHostPackage<unknown>(PTC_NATIVE_SPECIFIER)
+  } catch (error) {
+    throw new Error(`the PTC root registry module could not be loaded: ${messageOf(error)}`)
+  }
+  let injection: PtcDisposable | undefined
+  try {
+    injection = ctx.plugin?.(module)
+    await Promise.resolve(injection)
+  } catch (error) {
+    throw new Error(`the PTC root registry could not be mounted: ${messageOf(error)}`)
+  }
+  if (injection === undefined || typeof injection.dispose !== 'function') {
+    throw new Error('the PTC root registry returned no disposable injection')
+  }
+  if (!isPtcRootRegistry(selectedRootOf(tools, scopeKey))) {
+    try {
+      await injection.dispose?.()
+    } catch {
+      // The failed mount may already be torn down.
+    }
+    throw new Error('the PTC root registry did not select a PTC tool root in this agent scope')
+  }
+  let disposed = false
+  return {
+    async dispose(): Promise<void> {
+      if (disposed) return
+      disposed = true
+      await injection?.dispose?.()
+      // DSH 0.3.0 leaves the unloaded root selection recorded for this scope,
+      // so selection throws instead of falling back to the deployment root.
+      // Select a native root in the same scope to restore the tool surface.
+      let nativeInjection: PtcDisposable | undefined
+      try {
+        nativeInjection = ctx.plugin?.(nativeModule)
+        await Promise.resolve(nativeInjection)
+      } catch (error) {
+        throw new Error(`the native tool root could not be restored after PTC disposal: ${messageOf(error)}`)
+      }
+      if (nativeInjection === undefined || typeof nativeInjection.dispose !== 'function') {
+        throw new Error('the native tool root returned no disposable injection')
+      }
+      restoredNativeByScope.set(scopeKey, nativeInjection)
+    },
+  }
+}
+
 function loadPtcExecutorModule(): Promise<unknown> {
   return importHostPackage<unknown>(PTC_EXECUTOR_SPECIFIER)
+}
+
+function selectedRootOf(tools: PtcRootTools | undefined, scope: unknown): unknown {
+  if (typeof tools?.selectBaseRoot !== 'function') return undefined
+  try {
+    return tools.selectBaseRoot(scope)
+  } catch {
+    return undefined
+  }
+}
+
+function isPtcRootRegistry(value: unknown): boolean {
+  const registry = value as PtcRootRegistryLike | undefined
+  return typeof registry?.declaredBy === 'function' && typeof registry?.renderSdk === 'function'
 }
 
 function isPtcExecutorRecord(record: unknown): boolean {
@@ -298,15 +414,24 @@ function isPtcExecutorRecord(record: unknown): boolean {
  * has no sections. A missing selection reads as `unknown`.
  */
 export function describePtcSelection(ctx: PtcHostContext | undefined, scope: unknown): 'ptc' | 'native' | 'unknown' {
-  const tools = toolsOf(ctx) as PtcExecutorTools | undefined
-  if (typeof tools?.selectExecutor !== 'function') return 'unknown'
-  try {
-    const selected = tools.selectExecutor(scope) as { readonly sections?: readonly PtcPromptSection[] } | undefined
-    if (!Array.isArray(selected?.sections)) return 'native'
-    return selected.sections.some((section) => section.name === PTC_ONLY_SECTION) ? 'ptc' : 'native'
-  } catch {
-    return 'unknown'
+  const tools = toolsOf(ctx)
+  const executor = tools as PtcExecutorTools | undefined
+  if (typeof executor?.selectExecutor === 'function') {
+    try {
+      const selected = executor.selectExecutor(scope) as { readonly sections?: readonly PtcPromptSection[] } | undefined
+      if (!Array.isArray(selected?.sections)) return 'native'
+      return selected.sections.some((section) => section.name === PTC_ONLY_SECTION) ? 'ptc' : 'native'
+    } catch {
+      return 'unknown'
+    }
   }
+  const rootTools = tools as PtcRootTools | undefined
+  if (typeof rootTools?.selectBaseRoot === 'function') {
+    const selected = selectedRootOf(rootTools, scope)
+    if (selected === undefined) return 'unknown'
+    return isPtcRootRegistry(selected) ? 'ptc' : 'native'
+  }
+  return 'unknown'
 }
 
 function restoreNativeExecutor(tools: PtcExecutorTools, scopeKey: object, record: unknown): void {
@@ -323,7 +448,7 @@ function restoreNativeExecutor(tools: PtcExecutorTools, scopeKey: object, record
  * `tools:ptc-only` sections, so AgentTavern mirrors them here. Native and
  * executor-less scopes return an empty string and keep their byte-stable text.
  */
-export function renderPtcCompleteText(tools: unknown, scope: unknown, toolSet: unknown): string {
+export function renderPtcCompleteText(tools: unknown, scope: unknown, toolSet: unknown, toolStep: unknown = undefined): string {
   const presentation = tools as PtcPresentationTools | undefined
   if (typeof presentation?.modeFor === 'function' && presentation.modeFor(scope) === 'ptc') {
     const only = renderPresentationSection(presentation.collapseSection?.(), scope)
@@ -348,6 +473,19 @@ export function renderPtcCompleteText(tools: unknown, scope: unknown, toolSet: u
     return [
       renderExecutorSection(only, definitions),
       renderExecutorSection(sdk, definitions),
+    ].filter((text) => text.length > 0).join('\n\n')
+  }
+
+  const rootTools = tools as PtcRootTools | undefined
+  if (typeof rootTools?.selectBaseRoot === 'function') {
+    if (toolStep === undefined || toolStep === null) return ''
+    const registry = selectedRootOf(rootTools, scope) as PtcRootRegistryLike | undefined
+    if (!isPtcRootRegistry(registry)) return ''
+    if (registry?.declaredBy?.(toolStep) !== true) return ''
+    const sdk = registry.renderSdk?.(toolStep)
+    return [
+      PTC_ONLY_INSTRUCTION,
+      typeof sdk === 'string' ? sdk : '',
     ].filter((text) => text.length > 0).join('\n\n')
   }
 

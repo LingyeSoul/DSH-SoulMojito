@@ -43,6 +43,61 @@ export function sessionEvents(session: HostSessionLog | null | undefined): reado
   return (readSessionEvents(session) ?? []) as readonly HostSessionEvent[]
 }
 
+/**
+ * Host plugin-record seam module. DSH <= 0.2.x exports
+ * `appendPluginRecord`/`pluginRecordOf` from `@deepseek-ai/dsh-session`;
+ * DSH 0.3.0 moved both exports to `@deepseek-ai/dsh-session-store`.
+ */
+export interface HostRecordModule {
+  readonly appendPluginRecord?: unknown
+  readonly pluginRecordOf?: unknown
+  readonly [key: string]: unknown
+}
+
+export interface HostRecordModuleFailure {
+  readonly specifier: string
+  readonly reason: string
+}
+
+export interface HostRecordModuleResolution {
+  readonly module: HostRecordModule | undefined
+  readonly specifier: string | undefined
+  readonly failures: readonly HostRecordModuleFailure[]
+}
+
+export const HOST_RECORD_MODULE_SPECIFIERS: readonly string[] = [
+  '@deepseek-ai/dsh-session',
+  '@deepseek-ai/dsh-session-store',
+]
+
+/**
+ * Resolve the host module that publishes the plugin-record seam. Candidate
+ * order keeps the 0.2.x seam first for existing host doubles; 0.3.0 loads
+ * `dsh-session` without the exports and advances to `dsh-session-store`.
+ */
+export async function resolveHostRecordModule(
+  importer: (specifier: string) => Promise<unknown>,
+): Promise<HostRecordModuleResolution> {
+  const failures: HostRecordModuleFailure[] = []
+  for (const specifier of HOST_RECORD_MODULE_SPECIFIERS) {
+    try {
+      const loaded = await importer(specifier)
+      if (isHostRecordModule(loaded)
+        && (typeof loaded.appendPluginRecord === 'function' || typeof loaded.pluginRecordOf === 'function')) {
+        return { module: loaded, specifier, failures }
+      }
+      failures.push({ specifier, reason: 'module exposes neither appendPluginRecord nor pluginRecordOf' })
+    } catch (error) {
+      failures.push({ specifier, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return { module: undefined, specifier: undefined, failures }
+}
+
+function isHostRecordModule(value: unknown): value is HostRecordModule {
+  return typeof value === 'object' && value !== null
+}
+
 /** 本插件的持久化身份名（2026-10-16 项目改名 dsh-tavern → DSH-SoulMojito）。
  * 新写入恒用本名；旧名（LEGACY_PLUGIN_NAME）只保留读取兼容。 */
 export const PLUGIN_NAME = 'dsh-soulmojito'

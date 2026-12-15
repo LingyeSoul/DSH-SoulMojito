@@ -16401,7 +16401,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("024b2de") : void 0;
+  const commit = true ? normalizeCommit("b5c59ae") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
@@ -21044,6 +21044,28 @@ function readSessionEvents(session) {
 function sessionEvents(session) {
   return readSessionEvents(session) ?? [];
 }
+var HOST_RECORD_MODULE_SPECIFIERS = [
+  "@deepseek-ai/dsh-session",
+  "@deepseek-ai/dsh-session-store"
+];
+async function resolveHostRecordModule(importer) {
+  const failures = [];
+  for (const specifier of HOST_RECORD_MODULE_SPECIFIERS) {
+    try {
+      const loaded = await importer(specifier);
+      if (isHostRecordModule(loaded) && (typeof loaded.appendPluginRecord === "function" || typeof loaded.pluginRecordOf === "function")) {
+        return { module: loaded, specifier, failures };
+      }
+      failures.push({ specifier, reason: "module exposes neither appendPluginRecord nor pluginRecordOf" });
+    } catch (error) {
+      failures.push({ specifier, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { module: void 0, specifier: void 0, failures };
+}
+function isHostRecordModule(value) {
+  return typeof value === "object" && value !== null;
+}
 var PLUGIN_NAME = "dsh-soulmojito";
 var LEGACY_PLUGIN_NAME = "dsh-tavern";
 var TAVERN_PLUGIN_SOURCE_KIND = `plugin:${PLUGIN_NAME}`;
@@ -21137,8 +21159,11 @@ function describeHostShape(ctx, session) {
 // packages/bind/src/ptc.ts
 var SDK_LANGUAGES = ["typescript", "python"];
 var PTC_EXECUTOR_SPECIFIER = "@deepseek-ai/dsh-tool-executor-ptc";
+var PTC_ROOT_SPECIFIER = "@deepseek-ai/dsh-tool-registry-ptc";
+var PTC_NATIVE_SPECIFIER = "@deepseek-ai/dsh-tool-registry-native";
 var PTC_ONLY_SECTION = "tools:ptc-only";
 var TOOLS_SDK_SECTION = "tools:sdk";
+var restoredNativeByScope = /* @__PURE__ */ new WeakMap();
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -21152,21 +21177,28 @@ function hasExecutorSeam(ctx, seam) {
   const scoped = seam?.scoped;
   return typeof ctx?.plugin === "function" && typeof seam?.setExecutor === "function" && typeof seam?.selectExecutor === "function" && typeof seam?.definitions === "function" && typeof scoped?.get === "function" && typeof scoped?.has === "function" && typeof scoped?.delete === "function";
 }
+function hasRootSeam(ctx, seam) {
+  return typeof ctx?.plugin === "function" && typeof seam?.setRoot === "function" && typeof seam?.selectBaseRoot === "function";
+}
 function inspectPtcCapabilities(ctx) {
   const tools = toolsOf(ctx);
   const presentation = tools;
   const executor = tools;
+  const root = tools;
   const reasons = [];
   const presentationSeam = hasPresentationSeam(ctx, presentation);
   const executorSeam = hasExecutorSeam(ctx, executor);
+  const rootSeam = hasRootSeam(ctx, root);
   let seam;
   if (presentationSeam) {
     seam = "presentation";
   } else if (executorSeam) {
     seam = "executor";
+  } else if (rootSeam) {
+    seam = "root";
   } else {
     reasons.push(
-      "the host exposes neither the 0.2.1 tool presentation seam (tools.presentAs) nor the 0.2.2 PTC executor seam (tools.setExecutor plus a loadable @deepseek-ai/dsh-tool-executor-ptc); use a DSH host that ships the PTC tool executor or keep PTC mode off"
+      "the host exposes neither the 0.2.1 tool presentation seam (tools.presentAs), the 0.2.2 PTC executor seam (tools.setExecutor plus a loadable @deepseek-ai/dsh-tool-executor-ptc), nor the 0.3.0 PTC root registry seam (tools.setRoot plus a loadable @deepseek-ai/dsh-tool-registry-ptc); use a DSH host that ships the PTC tool registry or keep PTC mode off"
     );
   }
   const runtime = ctx?.get?.("ptcRuntime");
@@ -21185,19 +21217,21 @@ function inspectPtcCapabilities(ctx) {
 }
 async function inspectPtcCapabilitiesAsync(ctx) {
   const capabilities = inspectPtcCapabilities(ctx);
-  if (!capabilities.available || capabilities.seam !== "executor") return capabilities;
+  if (!capabilities.available || capabilities.seam === "presentation") return capabilities;
+  const specifier = capabilities.seam === "root" ? PTC_ROOT_SPECIFIER : PTC_EXECUTOR_SPECIFIER;
   try {
-    await loadPtcExecutorModule();
+    if (capabilities.seam === "root") await importHostPackage(PTC_ROOT_SPECIFIER);
+    else await loadPtcExecutorModule();
     return capabilities;
   } catch (error) {
     return {
       available: false,
       reasons: [
         ...capabilities.reasons,
-        `the host package resolver cannot import ${PTC_EXECUTOR_SPECIFIER}: ${messageOf(error)}`
+        `the host package resolver cannot import ${specifier}: ${messageOf(error)}`
       ],
       ...capabilities.language === void 0 ? {} : { language: capabilities.language },
-      seam: "executor"
+      ...capabilities.seam === void 0 ? {} : { seam: capabilities.seam }
     };
   }
 }
@@ -21211,6 +21245,9 @@ async function mountPtc(ctx, scopeKey2) {
   }
   if (capabilities.seam === "executor") {
     return mountExecutor(ctx, scopeKey2);
+  }
+  if (capabilities.seam === "root") {
+    return mountRoot(ctx, scopeKey2);
   }
   throw new Error("PTC is unavailable: the host exposes no recognized PTC seam");
 }
@@ -21289,8 +21326,77 @@ async function mountExecutor(ctx, scopeKey2) {
     }
   };
 }
+async function mountRoot(ctx, scopeKey2) {
+  const tools = toolsOf(ctx);
+  if (tools === void 0) throw new Error("the host exposes no tools service");
+  const pendingNative = restoredNativeByScope.get(scopeKey2);
+  if (pendingNative !== void 0) {
+    restoredNativeByScope.delete(scopeKey2);
+    try {
+      await pendingNative.dispose?.();
+    } catch (error) {
+      throw new Error(`the restored native tool root could not be released before mounting PTC: ${messageOf(error)}`);
+    }
+  }
+  let module;
+  let nativeModule;
+  try {
+    module = await importHostPackage(PTC_ROOT_SPECIFIER);
+    nativeModule = await importHostPackage(PTC_NATIVE_SPECIFIER);
+  } catch (error) {
+    throw new Error(`the PTC root registry module could not be loaded: ${messageOf(error)}`);
+  }
+  let injection;
+  try {
+    injection = ctx.plugin?.(module);
+    await Promise.resolve(injection);
+  } catch (error) {
+    throw new Error(`the PTC root registry could not be mounted: ${messageOf(error)}`);
+  }
+  if (injection === void 0 || typeof injection.dispose !== "function") {
+    throw new Error("the PTC root registry returned no disposable injection");
+  }
+  if (!isPtcRootRegistry(selectedRootOf(tools, scopeKey2))) {
+    try {
+      await injection.dispose?.();
+    } catch {
+    }
+    throw new Error("the PTC root registry did not select a PTC tool root in this agent scope");
+  }
+  let disposed = false;
+  return {
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      await injection?.dispose?.();
+      let nativeInjection;
+      try {
+        nativeInjection = ctx.plugin?.(nativeModule);
+        await Promise.resolve(nativeInjection);
+      } catch (error) {
+        throw new Error(`the native tool root could not be restored after PTC disposal: ${messageOf(error)}`);
+      }
+      if (nativeInjection === void 0 || typeof nativeInjection.dispose !== "function") {
+        throw new Error("the native tool root returned no disposable injection");
+      }
+      restoredNativeByScope.set(scopeKey2, nativeInjection);
+    }
+  };
+}
 function loadPtcExecutorModule() {
   return importHostPackage(PTC_EXECUTOR_SPECIFIER);
+}
+function selectedRootOf(tools, scope) {
+  if (typeof tools?.selectBaseRoot !== "function") return void 0;
+  try {
+    return tools.selectBaseRoot(scope);
+  } catch {
+    return void 0;
+  }
+}
+function isPtcRootRegistry(value) {
+  const registry = value;
+  return typeof registry?.declaredBy === "function" && typeof registry?.renderSdk === "function";
 }
 function isPtcExecutorRecord(record) {
   const sections = record?.executor?.sections;
@@ -21299,14 +21405,23 @@ function isPtcExecutorRecord(record) {
 }
 function describePtcSelection(ctx, scope) {
   const tools = toolsOf(ctx);
-  if (typeof tools?.selectExecutor !== "function") return "unknown";
-  try {
-    const selected = tools.selectExecutor(scope);
-    if (!Array.isArray(selected?.sections)) return "native";
-    return selected.sections.some((section) => section.name === PTC_ONLY_SECTION) ? "ptc" : "native";
-  } catch {
-    return "unknown";
+  const executor = tools;
+  if (typeof executor?.selectExecutor === "function") {
+    try {
+      const selected = executor.selectExecutor(scope);
+      if (!Array.isArray(selected?.sections)) return "native";
+      return selected.sections.some((section) => section.name === PTC_ONLY_SECTION) ? "ptc" : "native";
+    } catch {
+      return "unknown";
+    }
   }
+  const rootTools = tools;
+  if (typeof rootTools?.selectBaseRoot === "function") {
+    const selected = selectedRootOf(rootTools, scope);
+    if (selected === void 0) return "unknown";
+    return isPtcRootRegistry(selected) ? "ptc" : "native";
+  }
+  return "unknown";
 }
 function restoreNativeExecutor(tools, scopeKey2, record) {
   const scoped = tools.scoped;
@@ -28534,13 +28649,8 @@ function readWriteJournal(events) {
   return entries;
 }
 async function resolveWriteJournalWriter() {
-  let host;
-  try {
-    host = await importHostPackage("@deepseek-ai/dsh-session");
-  } catch {
-    return void 0;
-  }
-  const append = host.appendPluginRecord;
+  const resolution = await resolveHostRecordModule((specifier) => importHostPackage(specifier));
+  const append = resolution.module?.appendPluginRecord;
   if (typeof append !== "function") return void 0;
   const appendRecord = append;
   return (session, type, data) => appendRecord(session, type, data);
@@ -31871,13 +31981,12 @@ var recordSeamWarningEmitted = false;
 var resolvedRecordWriter;
 async function resolveBodyRecordWriter(ctx) {
   if (resolvedRecordWriter !== void 0) return resolvedRecordWriter;
-  let host;
-  try {
-    host = await importHostPackage("@deepseek-ai/dsh-session");
-  } catch (error) {
-    warnRecordSeamOnce(ctx, "dsh-soulmojito body: cannot resolve @deepseek-ai/dsh-session", {
+  const resolution = await resolveHostRecordModule((specifier) => importHostPackage(specifier));
+  const host = resolution.module;
+  if (host === void 0) {
+    warnRecordSeamOnce(ctx, "dsh-soulmojito body: cannot resolve the host plugin-record seam", {
       reason: "host-unsupported",
-      error: errorMessage3(error)
+      failures: resolution.failures
     });
     return void 0;
   }
@@ -31886,6 +31995,7 @@ async function resolveBodyRecordWriter(ctx) {
   if (typeof appendRecord !== "function" || typeof pluginRecordOf !== "function") {
     warnRecordSeamOnce(ctx, "dsh-soulmojito body: host has no appendPluginRecord/pluginRecordOf seam", {
       reason: "host-unsupported",
+      specifier: resolution.specifier,
       appendPluginRecord: typeof appendRecord,
       pluginRecordOf: typeof pluginRecordOf
     });
@@ -32211,9 +32321,9 @@ var turnEndRestoreChains = /* @__PURE__ */ new Map();
 var queuedTurnEndRestores = /* @__PURE__ */ new Map();
 function handleBodySessionEvent(ctx, session, event) {
   try {
-    const eventRecord = isRecord9(event) ? event : void 0;
-    if (eventRecord?.["type"] !== "turn/end") return;
-    const data = isRecord9(eventRecord["data"]) ? eventRecord["data"] : void 0;
+    const eventRecord2 = isRecord9(event) ? event : void 0;
+    if (eventRecord2?.["type"] !== "turn/end") return;
+    const data = isRecord9(eventRecord2["data"]) ? eventRecord2["data"] : void 0;
     const reason = data === void 0 ? void 0 : isRecord9(data["reason"]) ? data["reason"] : void 0;
     const reasonKind = nonEmptyString2(reason?.["kind"]);
     if (reasonKind === void 0) return;
@@ -42540,16 +42650,17 @@ var disposersByAgent = /* @__PURE__ */ new Map();
 var warnedAgents = /* @__PURE__ */ new Set();
 var warnedBindingReads = /* @__PURE__ */ new Set();
 var bindingCache = /* @__PURE__ */ new WeakMap();
+var toolRefresher;
 function messageOf7(error) {
   return error instanceof Error ? error.message : String(error);
 }
-function agentIdOf2(agent) {
-  const id = agent.id;
+function imToolAgentIdOf(agent) {
+  const id = agent?.id;
   if (typeof id === "string" && id.trim() !== "") return id;
-  const sessionId = agent.session?.id;
+  const sessionId = agent?.session?.id;
   return typeof sessionId === "string" && sessionId.trim() !== "" ? sessionId : void 0;
 }
-function sessionIdOf2(agent) {
+function imToolSessionIdOf(agent) {
   const sessionId = agent?.session?.id;
   if (typeof sessionId === "string" && sessionId.trim() !== "") return sessionId;
   const id = agent?.id;
@@ -42576,16 +42687,23 @@ async function boundSessionIds(deps, sessionId) {
     return /* @__PURE__ */ new Set();
   }
 }
-function invalidateImToolBindingCache() {
+async function invalidateImToolBindingCache() {
   bindingCache = /* @__PURE__ */ new WeakMap();
+  if (toolRefresher !== void 0) await toolRefresher();
+}
+function setImToolRefresher(refresher) {
+  toolRefresher = refresher;
+  return () => {
+    if (toolRefresher === refresher) toolRefresher = void 0;
+  };
 }
 async function imToolVisible(deps, registeredAgentId, preparingAgent) {
-  const sessionId = sessionIdOf2(preparingAgent) ?? registeredAgentId;
+  const sessionId = imToolSessionIdOf(preparingAgent) ?? registeredAgentId;
   const ids = await boundSessionIds(deps, sessionId);
   return ids.has(sessionId);
 }
 function mountImToolsOnAgent(deps, agent) {
-  const agentId = agentIdOf2(agent);
+  const agentId = imToolAgentIdOf(agent);
   if (agentId === void 0 || disposersByAgent.has(agentId)) return false;
   const header = agent.session?.header;
   if (header?.origin === "subagent" || typeof header?.delegationDepth === "number" && header.delegationDepth > 0) return false;
@@ -42600,10 +42718,11 @@ function mountImToolsOnAgent(deps, agent) {
     }
     return false;
   }
+  const modernRegistry = typeof tools?.getAll === "function";
   const disposers = [];
   for (const tool4 of createImTools(deps)) {
     try {
-      const disposer = register.call(tools, tool4, {
+      const disposer = modernRegistry ? register.call(tools, tool4) : register.call(tools, tool4, {
         when: (context) => imToolVisible(deps, agentId, context.agent)
       });
       if (typeof disposer === "function") disposers.push(disposer);
@@ -42716,7 +42835,7 @@ var idleReconciles = /* @__PURE__ */ new Set();
 function messageOf8(error) {
   return error instanceof Error ? error.message : String(error);
 }
-function agentIdOf3(agent) {
+function agentIdOf2(agent) {
   const id = agent?.id;
   if (typeof id === "string" && id.trim() !== "") return id;
   const sessionId = agent?.session?.id;
@@ -42742,7 +42861,7 @@ function agentPtcCapabilitiesForHost(ctx) {
 function inspectAgentPtcRuntime(ctx, state) {
   const entries = [];
   for (const agent of listLiveAgents2(ctx.agents)) {
-    const agentId = agentIdOf3(agent);
+    const agentId = agentIdOf2(agent);
     if (agentId === void 0) continue;
     const architecture = state.sessionBindings[agentId]?.architecture;
     if (!isPtcScope(state, agentId)) continue;
@@ -42782,7 +42901,7 @@ function inspectAgentPtcRuntime(ctx, state) {
   return entries;
 }
 async function applyAgentPtcMode(agent, logger) {
-  const agentId = agentIdOf3(agent);
+  const agentId = agentIdOf2(agent);
   if (agentId === void 0 || mountedByAgent.has(agentId)) return false;
   if (agent.status === "running") {
     scheduleAgentPtcReconcileWhenIdle(agent, logger);
@@ -42838,7 +42957,7 @@ async function reconcileAgentPtcMode(agent, logger) {
     scheduleAgentPtcReconcileWhenIdle(agent, logger);
     return;
   }
-  const agentId = agentIdOf3(agent);
+  const agentId = agentIdOf2(agent);
   if (agentId === void 0) return;
   const state = await (await store3()).getState();
   if (state.agentPtcMode === true && isPtcScope(state, agentId)) {
@@ -42848,7 +42967,7 @@ async function reconcileAgentPtcMode(agent, logger) {
   await clearAgentPtcMode(agentId, logger);
 }
 function scheduleAgentPtcReconcileWhenIdle(agent, logger) {
-  const agentId = agentIdOf3(agent);
+  const agentId = agentIdOf2(agent);
   if (agentId === void 0 || idleReconciles.has(agentId)) return;
   if (typeof agent.whenIdle !== "function") return;
   idleReconciles.add(agentId);
@@ -42866,7 +42985,7 @@ async function refreshAgentPtcMode(ctx) {
   const live = listLiveAgents2(ctx.agents);
   const seen = /* @__PURE__ */ new Set();
   for (const agent of live) {
-    const agentId = agentIdOf3(agent);
+    const agentId = agentIdOf2(agent);
     if (agentId === void 0) continue;
     seen.add(agentId);
     try {
@@ -42892,7 +43011,7 @@ function mountAgentPtcMode(ctx) {
   });
   ctx.on?.("agent/disposed", (payload) => {
     const agent = payload?.agent;
-    void clearAgentPtcMode(agentIdOf3(agent), ctx.logger).catch((error) => {
+    void clearAgentPtcMode(agentIdOf2(agent), ctx.logger).catch((error) => {
       ctx.logger?.warn?.(`dsh-soulmojito ptc: disposal reconcile failed: ${messageOf8(error)}`);
     });
   });
@@ -59346,7 +59465,7 @@ ${outputTail}`
       };
     });
     runtime?.forgetPendingPeer?.(key);
-    invalidateImToolBindingCache();
+    await invalidateImToolBindingCache();
     const presetSwitch = runtime?.applyImPreset === void 0 ? void 0 : await runtime.applyImPreset(sessionId);
     return sendJson(res, 200, {
       ok: true,
@@ -59429,7 +59548,7 @@ ${outputTail}`
       delete peers[key];
       return { imPeers: peers };
     });
-    invalidateImToolBindingCache();
+    await invalidateImToolBindingCache();
     return sendJson(res, 200, { ok: true, peers: peerRows(next.imPeers) });
   }
   return sendRouteNotFound(res, method, route);
@@ -63536,7 +63655,7 @@ async function handleBindingsPruneRoute(ctx, db, req, res) {
       Object.entries(current.imPeers ?? {}).filter(([, binding]) => live.has(binding.sessionId))
     )
   }));
-  invalidateImToolBindingCache();
+  await invalidateImToolBindingCache();
   await emitAgentPresetChanged();
   await reconcileAgentPtcMode2(ctx);
   return sendJson(res, 200, { ok: true, state });
@@ -64875,7 +64994,7 @@ async function bindReply(deps, input, argument, accountKey, senderHash) {
       ...writeAllow ? { imSettings: { ...currentSettings, groupAllow: [...currentSettings.groupAllow, input.inbound.peerId] } } : {}
     };
   });
-  invalidateImToolBindingCache();
+  await invalidateImToolBindingCache();
   if (denied) {
     deps.log?.note("warn", `denied IM command /bind from ${input.alias}: the access policy changed before the write`);
     return IM_COMMAND_DENIED;
@@ -64941,7 +65060,7 @@ async function unbindReply(deps, input) {
     });
   }
   deps.forgetPendingPeer?.(input.peerKey);
-  invalidateImToolBindingCache();
+  await invalidateImToolBindingCache();
   deps.log?.note("info", `unbound ${input.alias} by /unbind`);
   return IM_COMMAND_UNBOUND_OK;
 }
@@ -66176,7 +66295,7 @@ function createImRuntime(ctx, options) {
         logger?.warn?.(`dsh-soulmojito im: deleting the bindings of ${channelId}/${accountId} failed: ${messageOf19(error)}`);
       });
       router.forgetPendingPeersForAccount(channelId, accountId);
-      invalidateImToolBindingCache();
+      await invalidateImToolBindingCache();
       if (channelId === "weixin") {
         await openWeixinContextTokens(tavernDataRoot("im"), accountId).clear().catch((error) => {
           logger?.warn?.(`dsh-soulmojito im: deleting the weixin context tokens for ${accountId} failed: ${messageOf19(error)}`);
@@ -66360,10 +66479,10 @@ function nativeAgentPresetSection() {
   return {
     name: NATIVE_PRESET_SECTION,
     order: -75,
-    text: (context) => projection.valueOf(agentIdOf4(context)) ?? ""
+    text: (context) => projection.valueOf(agentIdOf3(context)) ?? ""
   };
 }
-function agentIdOf4(context) {
+function agentIdOf3(context) {
   if (typeof context !== "object" || context === null) return void 0;
   const agent = context.agent;
   if (typeof agent !== "object" || agent === null) return void 0;
@@ -66654,6 +66773,26 @@ function mountGames(ctx, deps) {
   }
   return gamesServicePromise2;
 }
+function eventRecord(value) {
+  return typeof value === "object" && value !== null ? value : void 0;
+}
+function agentOfEventPayload(payload) {
+  const agent = eventRecord(payload)?.["agent"];
+  return typeof agent === "object" && agent !== null ? agent : void 0;
+}
+function statusOfEventPayload(payload, agent) {
+  const record = eventRecord(payload);
+  if (record !== void 0 && "status" in record) return record.status;
+  const agentRecord = eventRecord(agent);
+  return agentRecord !== void 0 && "status" in agentRecord ? agentRecord.status : void 0;
+}
+function isSubagentAgent(agent) {
+  const header = eventRecord(eventRecord(agent.session)?.["header"]);
+  if (header === void 0) return false;
+  if (header["origin"] === "subagent") return true;
+  const depth = header["delegationDepth"];
+  return typeof depth === "number" && depth > 0;
+}
 function mountIm(ctx, deps) {
   if (imDisabledByEnv()) {
     ctx.logger?.info?.("dsh-soulmojito im: disabled by DSH_SOULMOJITO_DISABLE_IM");
@@ -66670,36 +66809,108 @@ function mountIm(ctx, deps) {
         ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     };
-    ctx.on?.("agent/created", ({ agent }) => {
-      mountImTools(agent);
-    });
-    ctx.on?.("agent/status", (payload) => {
-      const agent = payload?.agent;
-      if (agent === void 0) return;
-      mountImTools(agent);
-      const status2 = payload.status ?? agent.status;
-      if (status2 !== "idle") return;
+    const ensurePresetOnIdle = (agent, payload) => {
+      if (statusOfEventPayload(payload, agent) !== "idle") return;
       const runtime = deps.getImRuntime();
       if (runtime?.ensurePresetForAgent === void 0) return;
       void runtime.ensurePresetForAgent(agent).catch((error) => {
         ctx.logger?.warn?.(`dsh-soulmojito im: IM preset switch failed: ${error instanceof Error ? error.message : String(error)}`);
       });
-    });
-    ctx.on?.("agent/disposed", (payload) => {
-      const agent = payload?.agent;
-      const id = typeof agent?.id === "string" ? agent.id : typeof agent?.session?.id === "string" ? agent.session.id : void 0;
-      if (id !== void 0) unmountImToolsForAgent(id);
-    });
-    void deps.store().then(() => {
-      for (const agent of listLiveAgents2(ctx.agents)) mountImTools(agent);
-    }).catch((error) => {
-      ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools on live agents failed: ${error instanceof Error ? error.message : String(error)}`);
-    });
-    try {
-      ctx.effect?.(() => () => {
-        unmountAllImTools();
-      }, "dsh-soulmojito: im tool mount");
-    } catch {
+    };
+    const modernToolRegistry = typeof ctx.tools?.getAll === "function";
+    if (modernToolRegistry) {
+      const knownAgents = /* @__PURE__ */ new Map();
+      let latestBound;
+      const readBoundSessions = async () => {
+        try {
+          const state = await (await deps.store()).getState();
+          return new Set(Object.values(state.imPeers ?? {}).map((binding) => binding.sessionId).filter((id) => typeof id === "string" && id !== ""));
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-soulmojito im: reading IM bindings for tool visibility failed: ${error instanceof Error ? error.message : String(error)}`);
+          return /* @__PURE__ */ new Set();
+        }
+      };
+      const syncAgent = (agent, bound) => {
+        const id = imToolAgentIdOf(agent);
+        if (id === void 0) return;
+        knownAgents.set(id, agent);
+        const sessionId = imToolSessionIdOf(agent) ?? id;
+        if (!isSubagentAgent(agent) && bound.has(sessionId)) mountImTools(agent);
+        else unmountImToolsForAgent(id);
+      };
+      const refresh = async () => {
+        const bound = await readBoundSessions();
+        latestBound = bound;
+        const live = listLiveAgents2(ctx.agents);
+        const liveIds = /* @__PURE__ */ new Set();
+        for (const agent of live) {
+          const id = imToolAgentIdOf(agent);
+          if (id !== void 0) liveIds.add(id);
+        }
+        for (const id of [...knownAgents.keys()]) {
+          if (!liveIds.has(id)) {
+            knownAgents.delete(id);
+            unmountImToolsForAgent(id);
+          }
+        }
+        for (const agent of live) syncAgent(agent, bound);
+      };
+      const disposeRefresher = setImToolRefresher(refresh);
+      ctx.on?.("agent/created", async ({ agent }) => {
+        const bound = await readBoundSessions();
+        latestBound = bound;
+        syncAgent(agent, bound);
+      });
+      ctx.on?.("agent/status", (payload) => {
+        const agent = agentOfEventPayload(payload);
+        if (agent === void 0) return;
+        if (latestBound === void 0) void refresh();
+        else syncAgent(agent, latestBound);
+        ensurePresetOnIdle(agent, payload);
+      });
+      ctx.on?.("agent/disposed", (payload) => {
+        const agent = agentOfEventPayload(payload);
+        const id = imToolAgentIdOf(agent);
+        if (id === void 0) return;
+        knownAgents.delete(id);
+        unmountImToolsForAgent(id);
+      });
+      void deps.store().then(refresh).catch((error) => {
+        ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools on live agents failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      try {
+        ctx.effect?.(() => () => {
+          disposeRefresher();
+          unmountAllImTools();
+        }, "dsh-soulmojito: im tool mount");
+      } catch {
+      }
+    } else {
+      ctx.on?.("agent/created", ({ agent }) => {
+        mountImTools(agent);
+      });
+      ctx.on?.("agent/status", (payload) => {
+        const agent = payload?.agent;
+        if (agent === void 0) return;
+        mountImTools(agent);
+        ensurePresetOnIdle(agent, payload);
+      });
+      ctx.on?.("agent/disposed", (payload) => {
+        const agent = payload?.agent;
+        const id = typeof agent?.id === "string" ? agent.id : typeof agent?.session?.id === "string" ? agent.session.id : void 0;
+        if (id !== void 0) unmountImToolsForAgent(id);
+      });
+      void deps.store().then(() => {
+        for (const agent of listLiveAgents2(ctx.agents)) mountImTools(agent);
+      }).catch((error) => {
+        ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools on live agents failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      try {
+        ctx.effect?.(() => () => {
+          unmountAllImTools();
+        }, "dsh-soulmojito: im tool mount");
+      } catch {
+      }
     }
     let ownedRuntime;
     let ownedDispose;

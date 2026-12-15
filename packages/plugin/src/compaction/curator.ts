@@ -119,7 +119,9 @@ const { BasicCompactionEngine } = await importHostPackage<HostBasicModule>('@dee
 const { BlockAssembler, createUserMessage, contentHasImage, LlmError } = await importHostPackage<HostLlmModule>('@deepseek-ai/dsh-llm')
 
 export class TavernCompactionCurator extends BasicCompactionEngine {
-  static inject = ['llm', 'tokenMeter', 'sessions']
+  // DSH 0.3.0 BasicCompactionEngine registers its answered-route projection in
+  // the constructor, so the host's sessionProjections service is a hard dependency.
+  static inject = ['llm', 'tokenMeter', 'sessions', 'sessionProjections']
 
   private readonly curator: CuratorOptions
   private readonly usageThresholdRatio: number
@@ -220,7 +222,8 @@ function readCuratorOptions(config: Record<string, unknown>): CuratorOptions {
 type PressureStateRead = { ok: true; state: UsagePressureState } | { ok: false; failure: string }
 
 /** 容忍式读取宿主 contextPressure 投影状态；服务缺失、抛错或形状漂移一律
- * 返回 failure（提案 0006 §4.4 降级路径），不新增 static inject 硬依赖。
+ * 返回 failure（提案 0006 §4.4 降级路径）。static inject 已包含宿主 0.3.0
+ * 基类构造所需的 sessionProjections，这里仍按可选面读取并保留降级日志。
  * 降级不再无声：failure 会经 warnGateUnanchoredOnce 落日志——静默降级曾让
  * 0006 闸门在真机形同虚设（2026-09-18 churn 事故），重启会话后也无人察觉。 */
 function pressureStateOf(ctx: HostCompactionContext, session: HostAgent['session']): PressureStateRead {

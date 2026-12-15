@@ -1,42 +1,36 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { apply, inject, name } from '../src/agent-reasoning.js'
 
 interface ReasoningHarness {
-  visible: string[]
-  denials: Array<{ deny: string[] }>
-  change: () => void
-  dispose: () => void
+  restrictions: Array<{ allow: string[] }>
   disposals: number
+  dispose: () => void
 }
 
-function harness(initial: string[]): ReasoningHarness {
+function harness(): ReasoningHarness {
   const state: ReasoningHarness = {
-    visible: [...initial],
-    denials: [],
-    change: () => {},
-    dispose: () => {},
+    restrictions: [],
     disposals: 0,
+    dispose: () => {},
   }
-  const listeners: Array<() => void> = []
   apply({
     tools: {
-      schemas: () => state.visible.map((toolName) => ({ name: toolName })),
-      restrict: (filter) => { state.denials.push(filter); return () => {} },
+      restrict: (filter) => {
+        state.restrictions.push(filter)
+        return () => { state.disposals += 1 }
+      },
     },
-    on: (_event, listener) => { listeners.push(listener); return () => {} },
     effect: (factory) => {
-      const disposer = factory() as () => void
-      state.dispose = () => { state.disposals += 1; disposer() }
+      const disposer = factory() as (() => void) | undefined
+      state.dispose = () => {
+        state.disposals += 1
+        disposer?.()
+      }
       return () => {}
     },
   })
-  state.change = () => { for (const listener of listeners) listener() }
   return state
 }
-
-afterEach(() => {
-  vi.useRealTimers()
-})
 
 describe('agent-reasoning preset module', () => {
   it('identifies as the tool-free preset row module', () => {
@@ -44,55 +38,41 @@ describe('agent-reasoning preset module', () => {
     expect(inject).toEqual(['tools'])
   })
 
-  it('denies every visible global tool at mount', () => {
-    const state = harness(['duckduckgo_search', 'working_directory'])
-    expect(state.denials).toEqual([{ deny: ['duckduckgo_search', 'working_directory'] }])
-  })
-
-  it('sweeps tools registered after the preset mount, once each', () => {
-    vi.useFakeTimers()
-    const state = harness(['working_directory'])
-    expect(state.denials).toEqual([{ deny: ['working_directory'] }])
-
-    state.visible.push('duckduckgo_search')
-    state.change()
-    state.change()
-    vi.advanceTimersByTime(250)
-    expect(state.denials).toEqual([
-      { deny: ['working_directory'] },
-      { deny: ['duckduckgo_search'] },
-    ])
-
-    // A settled registry triggers no further denial.
-    state.change()
-    vi.advanceTimersByTime(250)
-    expect(state.denials).toHaveLength(2)
-  })
-
-  it('stops sweeping after the host disposes the preset mount', () => {
-    vi.useFakeTimers()
-    const state = harness(['working_directory'])
+  it('installs one empty allow mask at mount and releases it on dispose', () => {
+    const state = harness()
+    expect(state.restrictions).toEqual([{ allow: [] }])
+    expect(state.disposals).toBe(0)
     state.dispose()
-    expect(state.disposals).toBe(1)
-
-    state.visible.push('duckduckgo_search')
-    state.change()
-    vi.advanceTimersByTime(250)
-    expect(state.denials).toEqual([{ deny: ['working_directory'] }])
+    expect(state.disposals).toBe(2)
   })
 
-  it('keeps a visible tool denied across a failed restrict call without retrying forever', () => {
-    const denied: Array<{ deny: string[] }> = []
+  it('installs the mask without an effect seam', () => {
+    const restrictions: Array<{ allow: string[] }> = []
     apply({
       tools: {
-        schemas: () => [{ name: 'working_directory' }],
         restrict: (filter) => {
-          denied.push(filter)
-          throw new Error('unknown global tool')
+          restrictions.push(filter)
+          return () => {}
         },
       },
-      logger: { warn: () => {} },
     })
-    expect(denied).toEqual([{ deny: ['working_directory'] }])
+    expect(restrictions).toEqual([{ allow: [] }])
+  })
+
+  it('does nothing when the host exposes no restrict seam', () => {
+    expect(() => apply({ tools: {} })).not.toThrow()
+    expect(() => apply({})).not.toThrow()
+  })
+
+  it('logs a visible warning when the registry rejects the mask', () => {
+    const warnings: string[] = []
+    apply({
+      tools: {
+        restrict: () => { throw new Error('unknown global tool') },
+      },
+      logger: { warn: (message) => { warnings.push(message) } },
+    })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('tools.restrict({ allow: [] }) failed: unknown global tool')
   })
 })

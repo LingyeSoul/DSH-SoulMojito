@@ -57,6 +57,38 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = React
     const h = React.createElement.bind(React)
 
+    // DSH 0.3.0 MarkdownText requires localized fence/footnote labels. Keep one
+    // reference-stable object per locale snapshot so streaming renders stay cached.
+    let hostMarkdownLabelsSnapshot
+    let hostMarkdownLabelsCache
+    function hostMarkdownLabels() {
+      const snapshot = getLocaleRevision()
+      if (hostMarkdownLabelsCache !== undefined && hostMarkdownLabelsSnapshot === snapshot) return hostMarkdownLabelsCache
+      const labels = Object.freeze({
+        code: Object.freeze({
+          copyLabel: translate('message.copy'),
+          copiedLabel: translate('message.copied'),
+          toolbarLabels: Object.freeze({
+            codeLabel: translate('markdown.code'),
+            wrapLabel: translate('markdown.wrap'),
+            unwrapLabel: translate('markdown.unwrap'),
+          }),
+        }),
+        footnotes: translate('markdown.footnotes'),
+      })
+      hostMarkdownLabelsSnapshot = snapshot
+      hostMarkdownLabelsCache = labels
+      return labels
+    }
+    const HostMarkdownText = MarkdownText === undefined
+      ? undefined
+      : function HostMarkdownText(props) {
+          return React.createElement(MarkdownText, {
+            ...props,
+            labels: (props && props.labels) || hostMarkdownLabels(),
+          })
+        }
+
     const API = '/api/dsh-soulmojito'
     const FRONTEND_HEIGHT_MESSAGE = 'dsh-soulmojito:frontend-height'
     // Shared absolute ceiling for a card frontend iframe. Auto height and the

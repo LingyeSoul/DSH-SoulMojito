@@ -147,6 +147,8 @@ export interface HostSystemPromptService {
 }
 
 export interface HostToolService {
+  /** Present on DSH 0.3.0 ToolsService; marks the when-free tool registry line. */
+  getAll?: (...args: unknown[]) => unknown
   register?<T>(
     tool: T,
     options?: {

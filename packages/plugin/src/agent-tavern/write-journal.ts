@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto'
 import {
   importHostPackage,
   readSessionEvents,
+  resolveHostRecordModule,
   type HostSessionLog,
 } from '../../../bind/src/index.js'
 import type {
@@ -257,14 +258,8 @@ export function newJournalId(): string {
  * a reloaded host module is picked up without stale state.
  */
 export async function resolveWriteJournalWriter(): Promise<WriteJournalRecordWriter | undefined> {
-  let host: SessionHostModule
-  try {
-    host = await importHostPackage<SessionHostModule>('@deepseek-ai/dsh-session')
-  } catch {
-    // Absent package or failed host import: no seam on this deployment.
-    return undefined
-  }
-  const append = host.appendPluginRecord
+  const resolution = await resolveHostRecordModule((specifier) => importHostPackage<unknown>(specifier))
+  const append = resolution.module?.appendPluginRecord
   if (typeof append !== 'function') return undefined
   const appendRecord = append as (session: WriteJournalSession, type: string, data: unknown) => unknown
   return (session, type, data) => appendRecord(session, type, data)
@@ -373,10 +368,6 @@ export async function openSettleIntent(
 }
 
 /* ------------------------------- validation -------------------------------- */
-
-interface SessionHostModule {
-  readonly appendPluginRecord?: unknown
-}
 
 const MEMORY_SCOPES: readonly MemoryScope[] = ['turn', 'chat', 'character', 'agent', 'global']
 const VARIABLE_SCOPES: readonly VariableScope[] = ['turn', 'chat', 'character', 'agent', 'global']

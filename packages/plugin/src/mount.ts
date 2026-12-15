@@ -7,7 +7,14 @@ import { BUILD_INFO } from './build-info.js'
 import { tavernDataRoot } from './dsh-home.js'
 import { openGamesService, type GamesService } from './games/service.js'
 import { wakeAgentOnHumanMove } from './games/wake.js'
-import { mountImToolsOnAgent, unmountAllImTools, unmountImToolsForAgent } from './im/agent-mount.js'
+import {
+  imToolAgentIdOf,
+  imToolSessionIdOf,
+  mountImToolsOnAgent,
+  setImToolRefresher,
+  unmountAllImTools,
+  unmountImToolsForAgent,
+} from './im/agent-mount.js'
 import { createImRuntime, imDisabledByEnv, type ImRuntime } from './im/runtime.js'
 import { listLiveAgents } from './im/session-host.js'
 import { refreshActivePrompt } from './model-catalog.js'
@@ -20,7 +27,7 @@ import { API, handleApi } from './http/router.js'
 import { sendJson } from './http/io.js'
 import { sendApiError } from './http/public-error.js'
 import { requestTrustFailure } from './http/trust.js'
-import type { PluginContext } from './host-contract.js'
+import type { HostAgentLike, PluginContext } from './host-contract.js'
 import type { MemoryStore, MemoryVectorStore, TavernStore, VariableStore } from '../../tavern-store/src/index.js'
 
 /**
@@ -202,6 +209,30 @@ export function mountGames(ctx: PluginContext, deps: MountDeps): Promise<GamesSe
   return gamesServicePromise
 }
 
+function eventRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
+}
+
+function agentOfEventPayload(payload: unknown): HostAgentLike | undefined {
+  const agent = eventRecord(payload)?.['agent']
+  return typeof agent === 'object' && agent !== null ? agent as HostAgentLike : undefined
+}
+
+function statusOfEventPayload(payload: unknown, agent: unknown): unknown {
+  const record = eventRecord(payload)
+  if (record !== undefined && 'status' in record) return record.status
+  const agentRecord = eventRecord(agent)
+  return agentRecord !== undefined && 'status' in agentRecord ? agentRecord.status : undefined
+}
+
+function isSubagentAgent(agent: HostAgentLike): boolean {
+  const header = eventRecord(eventRecord(agent.session)?.['header'])
+  if (header === undefined) return false
+  if (header['origin'] === 'subagent') return true
+  const depth = header['delegationDepth']
+  return typeof depth === 'number' && depth > 0
+}
+
 /**
  * IM channels (proposal 0024): this phase only mounts, it never activates — with
  * no real channel adapter it sends no network request, and the HTTP surface can
@@ -228,36 +259,115 @@ export function mountIm(ctx: PluginContext, deps: MountDeps): void {
         ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    ctx.on?.('agent/created', ({ agent }) => { mountImTools(agent) })
-    // 宿主 compose 完成较晚时 agent/created 可能还看不到 tools.register；
-    // status 事件是低成本的重试点（已挂过就是空操作）。
-    ctx.on?.('agent/status' as string, (payload: unknown) => {
-      const agent = (payload as { agent?: unknown } | null | undefined)?.agent
-      if (agent === undefined) return
-      mountImTools(agent)
-      const status = (payload as { status?: unknown }).status
-        ?? (agent as { status?: unknown }).status
-      if (status !== 'idle') return
+    const ensurePresetOnIdle = (agent: unknown, payload: unknown): void => {
+      if (statusOfEventPayload(payload, agent) !== 'idle') return
       const runtime = deps.getImRuntime()
       if (runtime?.ensurePresetForAgent === undefined) return
       void runtime.ensurePresetForAgent(agent).catch((error: unknown) => {
         ctx.logger?.warn?.(`dsh-soulmojito im: IM preset switch failed: ${error instanceof Error ? error.message : String(error)}`)
       })
-    })
-    ctx.on?.('agent/disposed' as string, (payload: unknown) => {
-      const agent = (payload as { agent?: { id?: unknown; session?: { id?: unknown } } } | null | undefined)?.agent
-      const id = typeof agent?.id === 'string' ? agent.id : typeof agent?.session?.id === 'string' ? agent.session.id : undefined
-      if (id !== undefined) unmountImToolsForAgent(id)
-    })
-    void deps.store().then(() => {
-      for (const agent of listLiveAgents(ctx.agents)) mountImTools(agent)
-    }).catch((error: unknown) => {
-      ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools on live agents failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
-    try {
-      ctx.effect?.(() => () => { unmountAllImTools() }, 'dsh-soulmojito: im tool mount')
-    } catch {
-      // 晚注册被拒只失去卸载反注册；宿主销毁挂载域时注册自然失效。
+    }
+    // DSH 0.3.0 removed register({ when }); conditionally visible IM tools are
+    // reconciled by registering them only on bound agent scopes and disposing
+    // the registration when the binding disappears.
+    const modernToolRegistry = typeof ctx.tools?.getAll === 'function'
+    if (modernToolRegistry) {
+      const knownAgents = new Map<string, HostAgentLike>()
+      let latestBound: ReadonlySet<string> | undefined
+      const readBoundSessions = async (): Promise<ReadonlySet<string>> => {
+        try {
+          const state = await (await deps.store()).getState()
+          return new Set(Object.values(state.imPeers ?? {})
+            .map((binding) => binding.sessionId)
+            .filter((id): id is string => typeof id === 'string' && id !== ''))
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-soulmojito im: reading IM bindings for tool visibility failed: ${error instanceof Error ? error.message : String(error)}`)
+          return new Set()
+        }
+      }
+      const syncAgent = (agent: HostAgentLike, bound: ReadonlySet<string>): void => {
+        const id = imToolAgentIdOf(agent)
+        if (id === undefined) return
+        knownAgents.set(id, agent)
+        const sessionId = imToolSessionIdOf(agent) ?? id
+        if (!isSubagentAgent(agent) && bound.has(sessionId)) mountImTools(agent)
+        else unmountImToolsForAgent(id)
+      }
+      const refresh = async (): Promise<void> => {
+        const bound = await readBoundSessions()
+        latestBound = bound
+        const live = listLiveAgents(ctx.agents)
+        const liveIds = new Set<string>()
+        for (const agent of live) {
+          const id = imToolAgentIdOf(agent)
+          if (id !== undefined) liveIds.add(id)
+        }
+        for (const id of [...knownAgents.keys()]) {
+          if (!liveIds.has(id)) {
+            knownAgents.delete(id)
+            unmountImToolsForAgent(id)
+          }
+        }
+        for (const agent of live) syncAgent(agent, bound)
+      }
+      const disposeRefresher = setImToolRefresher(refresh)
+      ctx.on?.('agent/created', async ({ agent }) => {
+        // agent/created is serial and awaited: resolve the binding before the
+        // first step captures its tool list.
+        const bound = await readBoundSessions()
+        latestBound = bound
+        syncAgent(agent, bound)
+      })
+      ctx.on?.('agent/status' as string, (payload: unknown) => {
+        const agent = agentOfEventPayload(payload)
+        if (agent === undefined) return
+        if (latestBound === undefined) void refresh()
+        else syncAgent(agent, latestBound)
+        ensurePresetOnIdle(agent, payload)
+      })
+      ctx.on?.('agent/disposed' as string, (payload: unknown) => {
+        const agent = agentOfEventPayload(payload)
+        const id = imToolAgentIdOf(agent)
+        if (id === undefined) return
+        knownAgents.delete(id)
+        unmountImToolsForAgent(id)
+      })
+      void deps.store().then(refresh).catch((error: unknown) => {
+        ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools on live agents failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+      try {
+        ctx.effect?.(() => () => {
+          disposeRefresher()
+          unmountAllImTools()
+        }, 'dsh-soulmojito: im tool mount')
+      } catch {
+        // 晚注册被拒只失去卸载反注册；宿主销毁挂载域时注册自然失效。
+      }
+    } else {
+      ctx.on?.('agent/created', ({ agent }) => { mountImTools(agent) })
+      // 宿主 compose 完成较晚时 agent/created 可能还看不到 tools.register；
+      // status 事件是低成本的重试点（已挂过就是空操作）。
+      ctx.on?.('agent/status' as string, (payload: unknown) => {
+        const agent = (payload as { agent?: unknown } | null | undefined)?.agent
+        if (agent === undefined) return
+        mountImTools(agent)
+        ensurePresetOnIdle(agent, payload)
+      })
+      ctx.on?.('agent/disposed' as string, (payload: unknown) => {
+        const agent = (payload as { agent?: { id?: unknown; session?: { id?: unknown } } } | null | undefined)?.agent
+        const id = typeof agent?.id === 'string' ? agent.id : typeof agent?.session?.id === 'string' ? agent.session.id : undefined
+        if (id !== undefined) unmountImToolsForAgent(id)
+      })
+      void deps.store().then(() => {
+        for (const agent of listLiveAgents(ctx.agents)) mountImTools(agent)
+      }).catch((error: unknown) => {
+        ctx.logger?.warn?.(`dsh-soulmojito im: mounting IM tools on live agents failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+      try {
+        ctx.effect?.(() => () => { unmountAllImTools() }, 'dsh-soulmojito: im tool mount')
+      } catch {
+        // 晚注册被拒只失去卸载反注册；宿主销毁挂载域时注册自然失效。
+      }
     }
 
     // 实例与它自己的撤销函数都留在本次 apply 的闭包里：重载时旧 fiber 只能摘掉

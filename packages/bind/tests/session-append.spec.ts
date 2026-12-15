@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { sessionEvents } from '../src/host-session.js'
+import { loadDetachedHostFixture } from './host-session-fixture.js'
 import {
   appendSessionEvents,
   SessionAppendError,
@@ -11,7 +12,8 @@ import {
 } from '../src/session-append.js'
 
 const RUNTIME_ROOT = new URL('../../../.npm-cache/dsh-runtime/node_modules/@deepseek-ai/', import.meta.url)
-const runtimeAvailable = existsSync(new URL('dsh-session/lib/index.js', RUNTIME_ROOT))
+const runtimeAvailable = ['dsh-session/lib/index.js', 'dsh-session-store/lib/index.js']
+  .every((relative) => existsSync(new URL(relative, RUNTIME_ROOT)))
 
 function makeBatchSession(options: { fail?: boolean } = {}) {
   const calls: Array<readonly SessionAppendInput[]> = []
@@ -128,29 +130,19 @@ describe('appendSessionEvents', () => {
   })
 })
 
-describe.skipIf(!runtimeAvailable)('appendSessionEvents against the real rc.5 Session', () => {
+describe.skipIf(!runtimeAvailable)('appendSessionEvents against the real host Session', () => {
   it('probes surface.prepareBatch and commits one turn through a single batch append', async () => {
     // The runtime path is repo-cached and optional; a static import would make
     // this spec fail to load on checkouts without `.npm-cache/dsh-runtime`.
-    const host = await import(fileURLToPath(new URL('dsh-session/lib/index.js', RUNTIME_ROOT))) as {
-      Session: {
-        create(
-          id: string,
-          seed: readonly unknown[],
-          header: unknown,
-          inheritedEventCount: number,
-          projections: readonly unknown[],
-        ): SessionAppendLike
-      }
-    }
+    const fixture = await loadDetachedHostFixture(fileURLToPath(RUNTIME_ROOT))
     const id = 'session-batch-smoke'
-    const session = host.Session.create(
+    const session = fixture.createSession({
       id,
-      [],
-      { version: 4, id, createdAt: 0, isSeeded: false, delegationDepth: 0 },
-      0,
-      [],
-    )
+      seed: [],
+      header: { version: 4, id, createdAt: 0, isSeeded: false, delegationDepth: 0 },
+      inheritedEventCount: 0,
+      projections: [],
+    }) as SessionAppendLike
     expect(supportsSessionBatchAppend(session)).toBe(true)
     const inputs: readonly SessionAppendInput[] = [
       ['turn/start', { turn: 1 }],

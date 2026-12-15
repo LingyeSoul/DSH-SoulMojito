@@ -4529,7 +4529,9 @@ var UNANCHORED_WARN_DEDUP_LIMIT = 1024;
 var { BasicCompactionEngine } = await importHostPackage("@deepseek-ai/dsh-compaction-basic");
 var { BlockAssembler, createUserMessage, contentHasImage, LlmError } = await importHostPackage("@deepseek-ai/dsh-llm");
 var TavernCompactionCurator = class extends BasicCompactionEngine {
-  static inject = ["llm", "tokenMeter", "sessions"];
+  // DSH 0.3.0 BasicCompactionEngine registers its answered-route projection in
+  // the constructor, so the host's sessionProjections service is a hard dependency.
+  static inject = ["llm", "tokenMeter", "sessions", "sessionProjections"];
   curator;
   usageThresholdRatio;
   /** 闸门未锚定告警的去重键（session:reason）；服务是单例，实例级去重即进程级。 */

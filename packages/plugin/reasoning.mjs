@@ -4,38 +4,19 @@
 // packages/plugin/src/agent-reasoning.ts
 var name = "dsh-soulmojito/reasoning";
 var inject = ["tools"];
-var RESCAN_DELAY_MS = 250;
 function apply(ctx) {
-  const denied = /* @__PURE__ */ new Set();
-  let timer;
-  let disposed = false;
-  const denyVisible = () => {
-    if (disposed) return;
-    const tools = ctx.tools;
-    if (typeof tools?.schemas !== "function" || typeof tools?.restrict !== "function") return;
-    const names = tools.schemas().map((schema) => schema.name).filter((name2) => !denied.has(name2));
-    if (names.length === 0) return;
-    for (const name2 of names) denied.add(name2);
+  const tools = ctx.tools;
+  if (typeof tools?.restrict !== "function") return;
+  const restrictAll = () => {
     try {
-      tools.restrict({ deny: names });
+      return tools.restrict?.({ allow: [] });
     } catch (error) {
-      ctx.logger?.warn?.(`dsh-soulmojito/reasoning: tools.restrict({ deny: ${JSON.stringify(names)} }) failed: ${error instanceof Error ? error.message : String(error)}`);
+      ctx.logger?.warn?.(`dsh-soulmojito/reasoning: tools.restrict({ allow: [] }) failed: ${error instanceof Error ? error.message : String(error)}`);
+      return void 0;
     }
   };
-  const schedule = () => {
-    if (disposed || timer !== void 0) return;
-    timer = setTimeout(() => {
-      timer = void 0;
-      denyVisible();
-    }, RESCAN_DELAY_MS);
-  };
-  denyVisible();
-  ctx.on?.("tools/change", schedule);
-  ctx.effect?.(() => () => {
-    disposed = true;
-    if (timer !== void 0) clearTimeout(timer);
-    timer = void 0;
-  }, "dsh-soulmojito:reasoning-no-tools");
+  if (typeof ctx.effect === "function") ctx.effect(restrictAll, "dsh-soulmojito:reasoning-no-tools");
+  else restrictAll();
 }
 export {
   apply,

@@ -101,6 +101,7 @@
 - [`2026-11-10-dsh-022-rc1-verification-runtime.md`](../decisions/2026-11-10-dsh-022-rc1-verification-runtime.md) — 验证 runtime 升级到 DSH 0.2.2-rc.1：ToolsService/ToolExecutor 重构审计、全量基线复核与版本口径同步
 - [`2026-11-20-dsh-022-rc5-verification-runtime.md`](../decisions/2026-11-20-dsh-022-rc5-verification-runtime.md) — 验证 runtime 升级到 DSH 0.2.2-rc.5：宿主 API seam 审计、全量基线复核与空洞测试修复
 - [`2026-11-20-batch-session-append.md`](../decisions/2026-11-20-batch-session-append.md) — 采用 rc.5 批量 `Session.append(inputs[])`：bind 能力探测、历史导入原子提交与老宿主逐条回落
+- [`2026-12-15-dsh-030-rc2-verification-runtime.md`](../decisions/2026-12-15-dsh-030-rc2-verification-runtime.md) — 全局与验证 runtime 升级到 DSH 0.3.0-rc.2：`dsh-session-store` 拆分、PTC root registry、工具可见性与压缩/客户端宿主 seam 适配
 
 ### AgentTavern 与预设投影
 

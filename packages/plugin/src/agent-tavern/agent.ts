@@ -67,6 +67,9 @@ const AGENT_KERNEL_TEXT = hostPromptSafe(KERNEL)
 /** 唯一 complete system 段的注册名（决策 2026-11-02-agent-prompt-takeover）。 */
 export const AGENT_PROMPT_SECTION = 'dsh-soulmojito:agent-prompt'
 
+/** Last captured model tool step per host agent; used by the prompt viewer. */
+const lastToolStepByAgent = new WeakMap<object, unknown>()
+
 /**
  * 部件注册（模块加载期一次：apply 会因 recompose 反复执行，部件不该跟着重复
  * 注册）。order 口径与旧的独立注册面一致：
@@ -128,11 +131,17 @@ export function apply(ctx: AgentContextLike): void {
     // The complete section drops every other system section, including the
     // tools:sdk / tools:ptc-only registrations that PTC presentation owns.
     // Mirror both into the complete text when the effective scope mode is PTC.
-    text: (assembly) => agentSystemPromptTextOf(
-      assembly?.agent?.id,
-      agentPresetIdOf(assembly?.agent),
-      renderPtcCompleteText(ctx.tools, assembly?.scope, assembly?.toolSet),
-    ),
+    text: (assembly) => {
+      const hostAgent = assembly?.agent
+      if (hostAgent !== undefined && typeof hostAgent === 'object' && assembly?.toolStep !== undefined) {
+        lastToolStepByAgent.set(hostAgent, assembly.toolStep)
+      }
+      return agentSystemPromptTextOf(
+        assembly?.agent?.id,
+        agentPresetIdOf(assembly?.agent),
+        renderPtcCompleteText(ctx.tools, assembly?.scope, assembly?.toolSet, assembly?.toolStep),
+      )
+    },
   })
   // 启动预热（见 preheatAgentProjections 注释）：消除插件重启后既有绑定
   // 的首轮空串竞态。fire-and-forget——装载完成前懒装载路径照常兜底。
@@ -194,7 +203,12 @@ export function apply(ctx: AgentContextLike): void {
       agentPresetIdOf(payload?.agent),
       resolved,
       ctx.logger,
-      () => renderPtcCompleteText(ctx.tools, payload?.agent, undefined),
+      () => renderPtcCompleteText(
+        ctx.tools,
+        payload?.agent,
+        undefined,
+        payload?.agent === undefined ? undefined : lastToolStepByAgent.get(payload.agent),
+      ),
     )
     return resolved
   })
@@ -273,8 +287,10 @@ interface AgentAssemblyAgentLike {
 interface AgentAssemblyLike {
   agent?: AgentAssemblyAgentLike
   scope?: unknown
-  /** Host tool set captured for this assembly; PTC SDK rendering narrows it. */
+  /** Host tool set captured for this assembly; legacy PTC executor SDK rendering narrows it. */
   toolSet?: unknown
+  /** DSH 0.3.0 model step declarations; the PTC root registry renders the SDK from it. */
+  toolStep?: unknown
 }
 
 interface LlmCallConfigLike {

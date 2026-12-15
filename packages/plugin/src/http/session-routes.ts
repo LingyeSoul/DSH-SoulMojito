@@ -105,7 +105,7 @@ export async function handleBindingsPruneRoute(
       Object.entries(current.imPeers ?? {}).filter(([, binding]) => live.has(binding.sessionId)),
     ),
   }))
-  invalidateImToolBindingCache()
+  await invalidateImToolBindingCache()
   // 批量解绑同样可能把会话还原成标准面，清掉旧投影。
   await emitAgentPresetChanged()
   await reconcileAgentPtcMode(ctx)

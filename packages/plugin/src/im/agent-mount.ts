@@ -18,6 +18,8 @@ import { createImTools, type ImToolsDeps } from './tools.js'
 
 interface AgentToolsServiceLike {
   register?: (tool: unknown, options?: ToolRegistrationOptionsLike) => unknown
+  /** Present on DSH 0.3.0 `ToolsService`; its presence marks the `when`-free line. */
+  getAll?: (...args: unknown[]) => unknown
 }
 
 interface AgentContextLike {
@@ -37,19 +39,20 @@ const disposersByAgent = new Map<string, Array<() => void>>()
 const warnedAgents = new Set<string>()
 const warnedBindingReads = new Set<string>()
 let bindingCache = new WeakMap<object, { at: number; sessionIds: ReadonlySet<string> }>()
+let toolRefresher: (() => Promise<void> | void) | undefined
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function agentIdOf(agent: HostAgentLike): string | undefined {
-  const id = agent.id
+export function imToolAgentIdOf(agent: HostAgentLike | undefined): string | undefined {
+  const id = agent?.id
   if (typeof id === 'string' && id.trim() !== '') return id
-  const sessionId = agent.session?.id
+  const sessionId = agent?.session?.id
   return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId : undefined
 }
 
-function sessionIdOf(agent: ActivationAgentLike | undefined): string | undefined {
+export function imToolSessionIdOf(agent: ActivationAgentLike | undefined): string | undefined {
   const sessionId = agent?.session?.id
   if (typeof sessionId === 'string' && sessionId.trim() !== '') return sessionId
   const id = agent?.id
@@ -90,10 +93,22 @@ async function boundSessionIds(deps: ImToolsDeps, sessionId: string): Promise<Re
   }
 }
 
-/** Invalidate the shared binding snapshot after a known imPeers write. */
-export function invalidateImToolBindingCache(): void {
+/**
+ * Invalidate the shared binding snapshot after a known imPeers write and let
+ * the mounted 0.3.0 tool visibility controller reconcile live agent scopes.
+ */
+export async function invalidateImToolBindingCache(): Promise<void> {
   // A fresh WeakMap drops every per-store snapshot without touching live data.
   bindingCache = new WeakMap()
+  if (toolRefresher !== undefined) await toolRefresher()
+}
+
+/** Register the controller that reconciles IM tool registration after binding writes. */
+export function setImToolRefresher(refresher: (() => Promise<void> | void) | undefined): () => void {
+  toolRefresher = refresher
+  return () => {
+    if (toolRefresher === refresher) toolRefresher = undefined
+  }
 }
 
 /**
@@ -106,7 +121,7 @@ async function imToolVisible(
   registeredAgentId: string,
   preparingAgent: ActivationAgentLike | undefined,
 ): Promise<boolean> {
-  const sessionId = sessionIdOf(preparingAgent) ?? registeredAgentId
+  const sessionId = imToolSessionIdOf(preparingAgent) ?? registeredAgentId
   const ids = await boundSessionIds(deps, sessionId)
   return ids.has(sessionId)
 }
@@ -117,7 +132,7 @@ async function imToolVisible(
  * SDK; binding a peer makes them appear on the next step without re-registering.
  */
 export function mountImToolsOnAgent(deps: ImToolsDeps, agent: HostAgentLike): boolean {
-  const agentId = agentIdOf(agent)
+  const agentId = imToolAgentIdOf(agent)
   if (agentId === undefined || disposersByAgent.has(agentId)) return false
   // 子代理会话不绑 IM：它的 session id 不会出现在 imPeers 里，注册工具只会扩大面。
   const header = agent.session?.header as { origin?: unknown; delegationDepth?: unknown } | undefined
@@ -135,12 +150,18 @@ export function mountImToolsOnAgent(deps: ImToolsDeps, agent: HostAgentLike): bo
     }
     return false
   }
+  // DSH 0.3.0 removed the `when` activation option from ToolsService.register;
+  // its callers register only for the agents that may see the tools and dispose
+  // the registration when a binding goes away.
+  const modernRegistry = typeof tools?.getAll === 'function'
   const disposers: Array<() => void> = []
   for (const tool of createImTools(deps)) {
     try {
-      const disposer = register.call(tools, tool, {
-        when: (context: { agent?: ActivationAgentLike }) => imToolVisible(deps, agentId, context.agent),
-      })
+      const disposer = modernRegistry
+        ? register.call(tools, tool)
+        : register.call(tools, tool, {
+            when: (context: { agent?: ActivationAgentLike }) => imToolVisible(deps, agentId, context.agent),
+          })
       if (typeof disposer === 'function') disposers.push(disposer as () => void)
     } catch (error) {
       deps.logger?.warn?.(`dsh-soulmojito im: registering ${tool.name} on agent ${agentId} failed: ${messageOf(error)}`)

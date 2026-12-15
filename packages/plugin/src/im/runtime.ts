@@ -653,7 +653,7 @@ export function createImRuntime(ctx: PluginContext, options: CreateImRuntimeOpti
       })
       // 未绑定待办只在内存里：账号删除后立即清掉，面板不能继续列这个账号的陌生人。
       router.forgetPendingPeersForAccount(channelId, accountId)
-      invalidateImToolBindingCache()
+      await invalidateImToolBindingCache()
       if (channelId === 'weixin') {
         await openWeixinContextTokens(tavernDataRoot('im'), accountId).clear().catch((error: unknown) => {
           logger?.warn?.(`dsh-soulmojito im: deleting the weixin context tokens for ${accountId} failed: ${messageOf(error)}`)

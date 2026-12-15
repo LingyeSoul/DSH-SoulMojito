@@ -4450,6 +4450,38 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = React
     const h = React.createElement.bind(React)
 
+    // DSH 0.3.0 MarkdownText requires localized fence/footnote labels. Keep one
+    // reference-stable object per locale snapshot so streaming renders stay cached.
+    let hostMarkdownLabelsSnapshot
+    let hostMarkdownLabelsCache
+    function hostMarkdownLabels() {
+      const snapshot = getLocaleRevision()
+      if (hostMarkdownLabelsCache !== undefined && hostMarkdownLabelsSnapshot === snapshot) return hostMarkdownLabelsCache
+      const labels = Object.freeze({
+        code: Object.freeze({
+          copyLabel: translate('message.copy'),
+          copiedLabel: translate('message.copied'),
+          toolbarLabels: Object.freeze({
+            codeLabel: translate('markdown.code'),
+            wrapLabel: translate('markdown.wrap'),
+            unwrapLabel: translate('markdown.unwrap'),
+          }),
+        }),
+        footnotes: translate('markdown.footnotes'),
+      })
+      hostMarkdownLabelsSnapshot = snapshot
+      hostMarkdownLabelsCache = labels
+      return labels
+    }
+    const HostMarkdownText = MarkdownText === undefined
+      ? undefined
+      : function HostMarkdownText(props) {
+          return React.createElement(MarkdownText, {
+            ...props,
+            labels: (props && props.labels) || hostMarkdownLabels(),
+          })
+        }
+
     const API = '/api/dsh-soulmojito'
     const FRONTEND_HEIGHT_MESSAGE = 'dsh-soulmojito:frontend-height'
     // Shared absolute ceiling for a card frontend iframe. Auto height and the
@@ -7816,6 +7848,10 @@ window.__ModuleLoader__.load({
       'message.cancel': 'Cancel',
       'message.copy': 'Copy',
       'message.copied': 'Copied',
+      'markdown.code': 'Code block',
+      'markdown.wrap': 'Wrap lines',
+      'markdown.unwrap': 'Do not wrap lines',
+      'markdown.footnotes': 'Footnotes',
       'message.copyFailed': 'Copy failed',
       'message.hide': 'Hide',
       'message.unhide': 'Show',
@@ -9293,6 +9329,10 @@ window.__ModuleLoader__.load({
       'message.cancel': '取消',
       'message.copy': '复制',
       'message.copied': '已复制',
+      'markdown.code': '代码块',
+      'markdown.wrap': '自动换行',
+      'markdown.unwrap': '取消自动换行',
+      'markdown.footnotes': '脚注',
       'message.copyFailed': '复制失败',
       'message.hide': '隐藏',
       'message.unhide': '取消隐藏',
@@ -10304,7 +10344,7 @@ window.__ModuleLoader__.load({
     // iframe（FrontendFrame）。放在 store core 而不是 84-ui-chat：84 已贴源码
     // 行数预算，这里是两处消息面都能复用的叶子工具。
     function messageBody(text) {
-      return MarkdownText ? h(MarkdownText, { text }) : text
+      return HostMarkdownText ? h(HostMarkdownText, { text }) : text
     }
 
     // 复制正文：优先异步剪贴板；权限被拒或非安全上下文退回隐藏 textarea +
@@ -17762,7 +17802,7 @@ window.__ModuleLoader__.load({
 
     function tavernAssistantRenderSlot(name, props) {
       if (name === 'conversation.chat.reasoning.body') {
-        return h(MarkdownText, { text: props?.text || '' })
+        return h(HostMarkdownText, { text: props?.text || '' })
       }
       if (name === 'conversation.chat.message.images') {
         return h(TavernAssistantImages, {
@@ -19812,7 +19852,7 @@ window.__ModuleLoader__.load({
       if (value === '') return null
       return h('section', { className: 'dt-asset-field' },
         h('h4', null, label),
-        h('div', { className: 'dt-asset-copy' }, h(MarkdownText, { text: value })))
+        h('div', { className: 'dt-asset-copy' }, h(HostMarkdownText, { text: value })))
     }
 
     function loreKeys(entry) {
@@ -19874,7 +19914,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dt-asset-list' }, greetings.map((greeting, index) => h('div', {
                 key: `${index}:${greeting.slice(0, 24)}`,
                 className: 'dt-asset-copy dt-asset-greeting',
-              }, h(MarkdownText, { text: greeting })))))
+              }, h(HostMarkdownText, { text: greeting })))))
             : null))
     }
 
@@ -19971,7 +20011,7 @@ window.__ModuleLoader__.load({
                     state === 'missing' ? h(Pill, null, t('panel.presets.notInOrder')) : null,
                     state === 'disabled' ? h(Pill, null, t('panel.presets.disabled')) : null),
                   typeof prompt.content === 'string' && prompt.content.trim() !== ''
-                    ? h('div', { className: 'dt-asset-copy' }, h(MarkdownText, { text: prompt.content }))
+                    ? h('div', { className: 'dt-asset-copy' }, h(HostMarkdownText, { text: prompt.content }))
                     : null)
                 })))
             : null,

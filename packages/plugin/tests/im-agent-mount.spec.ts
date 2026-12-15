@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HostAgentLike } from '../src/host-contract.js'
-import { invalidateImToolBindingCache, mountImToolsOnAgent, unmountAllImTools, unmountImToolsForAgent } from '../src/im/agent-mount.js'
+import {
+  invalidateImToolBindingCache,
+  mountImToolsOnAgent,
+  setImToolRefresher,
+  unmountAllImTools,
+  unmountImToolsForAgent,
+} from '../src/im/agent-mount.js'
 import type { ImToolsDeps } from '../src/im/tools.js'
 import type { TavernStore } from '../../tavern-store/src/index.js'
 
@@ -131,6 +137,40 @@ describe('mountImToolsOnAgent', () => {
     expect(log.disposed).toEqual(['im_identity', 'im_channels', 'im_send', 'im_time'])
     expect(mountImToolsOnAgent(deps, agent)).toBe(true)
     expect(log.names).toHaveLength(8)
+  })
+
+  it('registers on the 0.3.0 tools service without the removed when option', () => {
+    const names: string[] = []
+    const calls: number[] = []
+    const agent: HostAgentLike = {
+      id: 'session-a',
+      ctx: {
+        tools: {
+          getAll: () => [],
+          register: (tool: { name: string }, ...rest: unknown[]) => {
+            names.push(tool.name)
+            calls.push(rest.length)
+            return () => {}
+          },
+        },
+      },
+    }
+    expect(mountImToolsOnAgent(deps, agent)).toBe(true)
+    expect(names).toEqual(['im_identity', 'im_channels', 'im_send', 'im_time'])
+    expect(calls).toEqual([0, 0, 0, 0])
+  })
+
+  it('awaits the registered refresher when bindings invalidate', async () => {
+    let refreshes = 0
+    const dispose = setImToolRefresher(async () => { refreshes += 1 })
+    try {
+      await invalidateImToolBindingCache()
+      expect(refreshes).toBe(1)
+    } finally {
+      dispose()
+    }
+    await invalidateImToolBindingCache()
+    expect(refreshes).toBe(1)
   })
 })
 

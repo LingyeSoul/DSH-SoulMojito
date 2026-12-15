@@ -6,6 +6,8 @@
  * DSH 0.2.1-rc.2 converted the package to a plugin module and now exports only
  * `{ Config, JsonlCompressionSchema, apply, name }`; the class is private and
  * the service is created by `apply(ctx, config)`.
+ * DSH 0.3.0 moved `SessionStore` from `@deepseek-ai/dsh-session` to
+ * `@deepseek-ai/dsh-session-store`; both locations stay supported.
  *
  * Both shapes must keep working: the scripts are compatibility tools, so this
  * loader feature-detects instead of pinning a host version. The returned object
@@ -20,7 +22,7 @@
  */
 export async function openHostSessionPersistence(load, config) {
   const { Context } = load('@deepseek-ai/cordis')
-  const { SessionStore } = load('@deepseek-ai/dsh-session')
+  const SessionStore = loadSessionStore(load)
   const persistenceModule = load('@deepseek-ai/dsh-session-persistence-jsonl')
 
   const context = new Context()
@@ -38,4 +40,13 @@ export async function openHostSessionPersistence(load, config) {
     throw new Error('host session-persistence plugin activated without providing ctx.sessionPersistence.open')
   }
   return service
+}
+
+/** Resolve SessionStore from its 0.2.x or 0.3.0 host package. */
+function loadSessionStore(load) {
+  const legacy = load('@deepseek-ai/dsh-session')
+  if (typeof legacy.SessionStore === 'function') return legacy.SessionStore
+  const store = load('@deepseek-ai/dsh-session-store')
+  if (typeof store.SessionStore === 'function') return store.SessionStore
+  throw new Error('this host exposes SessionStore from neither @deepseek-ai/dsh-session nor @deepseek-ai/dsh-session-store')
 }

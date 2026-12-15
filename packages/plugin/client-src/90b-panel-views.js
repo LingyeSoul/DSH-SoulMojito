@@ -14,7 +14,7 @@
       if (value === '') return null
       return h('section', { className: 'dt-asset-field' },
         h('h4', null, label),
-        h('div', { className: 'dt-asset-copy' }, h(MarkdownText, { text: value })))
+        h('div', { className: 'dt-asset-copy' }, h(HostMarkdownText, { text: value })))
     }
 
     function loreKeys(entry) {
@@ -76,7 +76,7 @@
               h('div', { className: 'dt-asset-list' }, greetings.map((greeting, index) => h('div', {
                 key: `${index}:${greeting.slice(0, 24)}`,
                 className: 'dt-asset-copy dt-asset-greeting',
-              }, h(MarkdownText, { text: greeting })))))
+              }, h(HostMarkdownText, { text: greeting })))))
             : null))
     }
 
@@ -173,7 +173,7 @@
                     state === 'missing' ? h(Pill, null, t('panel.presets.notInOrder')) : null,
                     state === 'disabled' ? h(Pill, null, t('panel.presets.disabled')) : null),
                   typeof prompt.content === 'string' && prompt.content.trim() !== ''
-                    ? h('div', { className: 'dt-asset-copy' }, h(MarkdownText, { text: prompt.content }))
+                    ? h('div', { className: 'dt-asset-copy' }, h(HostMarkdownText, { text: prompt.content }))
                     : null)
                 })))
             : null,

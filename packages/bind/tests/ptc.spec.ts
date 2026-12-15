@@ -65,6 +65,81 @@ function executorTools(scope: object) {
   }
 }
 
+function ptcRootModule() {
+  const registry = {
+    declaredBy: (toolStep: unknown) => toolStep === 'step-1',
+    renderSdk: (toolStep: unknown) => `SDK for ${String(toolStep)}`,
+  }
+  return {
+    apply(target: { tools: { setRoot: (registry: unknown) => unknown } }) {
+      target.tools.setRoot(registry)
+    },
+  }
+}
+
+function ptcNativeModule() {
+  return {
+    apply(target: { tools: { setRoot: (registry: unknown) => unknown } }) {
+      target.tools.setRoot({ getAll: () => [] })
+    },
+  }
+}
+
+function rootContext(scope: object) {
+  const nativeRoot = { getAll: () => [] }
+  let scopedRecord: { registry: unknown } | undefined
+  let disposed = 0
+  let currentCleanups: Array<() => void> = []
+  const tools = {
+    setRoot(registry: unknown) {
+      if (scopedRecord?.registry !== undefined) throw new Error('Only one root tool registry may be installed in each scope')
+      const existing = scopedRecord
+      const record = { registry }
+      scopedRecord = record
+      const cleanup = () => {
+        if (record.registry === undefined) return
+        record.registry = undefined
+        if (existing !== undefined) scopedRecord = existing
+      }
+      currentCleanups.push(cleanup)
+      return cleanup
+    },
+    selectBaseRoot(_scope: unknown) {
+      if (scopedRecord !== undefined) {
+        if (scopedRecord.registry === undefined) throw new Error('The selected tool registry is unavailable')
+        return scopedRecord.registry
+      }
+      return nativeRoot
+    },
+  }
+  const ctx: PtcHostContext = {
+    tools,
+    get: (name: string) => name === 'ptcRuntime' ? RUNTIME : undefined,
+    plugin: (module: unknown) => {
+      const cleanups: Array<() => void> = []
+      const previous = currentCleanups
+      currentCleanups = cleanups
+      try {
+        const target = module as { apply?: (context: { tools: typeof tools }) => void }
+        target.apply?.({ tools })
+      } finally {
+        currentCleanups = previous
+      }
+      let forkDisposed = false
+      return {
+        dispose: () => {
+          if (forkDisposed) return
+          forkDisposed = true
+          disposed += 1
+          for (const cleanup of cleanups.reverse()) cleanup()
+        },
+      }
+    },
+    status: 'idle',
+  } as unknown as PtcHostContext
+  return { ctx, tools, nativeRoot, disposed: () => disposed, scope }
+}
+
 function executorContext(scope: object): PtcHostContext {
   const tools = executorTools(scope)
   let disposed = 0
@@ -100,6 +175,21 @@ describe('inspectPtcCapabilities', () => {
       language: 'typescript',
       seam: 'executor',
     })
+  })
+
+  it('detects the 0.3.0 root registry seam through the loader', async () => {
+    const ctx = rootContext({}).ctx
+    expect(inspectPtcCapabilities(ctx)).toMatchObject({
+      available: true,
+      language: 'typescript',
+      seam: 'root',
+    })
+    hostPackage.importHostPackage.mockResolvedValueOnce(ptcRootModule())
+    await expect(inspectPtcCapabilitiesAsync(ctx)).resolves.toMatchObject({ available: true, seam: 'root' })
+    hostPackage.importHostPackage.mockRejectedValueOnce(new Error('registry not installed'))
+    const broken = await inspectPtcCapabilitiesAsync(ctx)
+    expect(broken.available).toBe(false)
+    expect(broken.reasons.join(' ')).toContain('registry not installed')
   })
 
   it('reports the selected executor surface', () => {
@@ -144,6 +234,23 @@ describe('renderPtcCompleteText', () => {  it('renders the old presentation sect
     expect(renderPtcCompleteText(tools, 'native', undefined)).toBe('')
   })
 
+  it('renders the 0.3.0 root sections for the declared model step only', async () => {
+    const scope = {}
+    const host = rootContext(scope)
+    hostPackage.importHostPackage.mockResolvedValueOnce(ptcRootModule()).mockResolvedValueOnce(ptcNativeModule())
+    expect(renderPtcCompleteText(host.tools, scope, undefined, 'step-1')).toBe('')
+    expect(renderPtcCompleteText(host.tools, scope, undefined, undefined)).toBe('')
+    const mount = await mountPtc(host.ctx, scope)
+    expect(describePtcSelection(host.ctx, scope)).toBe('ptc')
+    expect(renderPtcCompleteText(host.tools, scope, undefined, 'step-1'))
+      .toBe('`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.\n\nSDK for step-1')
+    expect(renderPtcCompleteText(host.tools, scope, undefined, 'step-2')).toBe('')
+    await mount.dispose()
+    expect(describePtcSelection(host.ctx, scope)).toBe('native')
+    expect(renderPtcCompleteText(host.tools, scope, undefined, 'step-1')).toBe('')
+    expect(host.disposed()).toBe(1)
+  })
+
   it('renders the executor sections from the selected scope executor', () => {
     const scope = {}
     const tools = executorTools(scope)
@@ -183,6 +290,38 @@ describe('mountPtc', () => {
     await mount.dispose()
     expect(tools.scoped.has(scope)).toBe(false)
     expect(renderPtcCompleteText(tools, scope, undefined)).toBe('')
+  })
+
+  it('mounts and disposes the 0.3.0 root seam and restores native fallback', async () => {
+    hostPackage.importHostPackage.mockResolvedValueOnce(ptcRootModule()).mockResolvedValueOnce(ptcNativeModule())
+    const scope = {}
+    const host = rootContext(scope)
+    expect(describePtcSelection(host.ctx, scope)).toBe('native')
+    const mount = await mountPtc(host.ctx, scope)
+    expect(describePtcSelection(host.ctx, scope)).toBe('ptc')
+    await mount.dispose()
+    await mount.dispose()
+    expect(describePtcSelection(host.ctx, scope)).toBe('native')
+    expect(host.disposed()).toBe(1)
+  })
+
+  it('cycles the 0.3.0 root seam back on after restoring native', async () => {
+    hostPackage.importHostPackage
+      .mockResolvedValueOnce(ptcRootModule())
+      .mockResolvedValueOnce(ptcNativeModule())
+      .mockResolvedValueOnce(ptcRootModule())
+      .mockResolvedValueOnce(ptcNativeModule())
+    const scope = {}
+    const host = rootContext(scope)
+    const first = await mountPtc(host.ctx, scope)
+    expect(describePtcSelection(host.ctx, scope)).toBe('ptc')
+    await first.dispose()
+    expect(describePtcSelection(host.ctx, scope)).toBe('native')
+    const second = await mountPtc(host.ctx, scope)
+    expect(describePtcSelection(host.ctx, scope)).toBe('ptc')
+    await second.dispose()
+    expect(describePtcSelection(host.ctx, scope)).toBe('native')
+    expect(host.disposed()).toBe(3)
   })
 
   it('does not read an unknown host-context property while mounting', async () => {

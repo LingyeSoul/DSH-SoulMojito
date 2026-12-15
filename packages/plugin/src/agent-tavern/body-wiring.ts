@@ -7,7 +7,7 @@
  * The session log stays authoritative; `body-runtime.ts` owns every mutation.
  */
 
-import { importHostPackage } from '../../../bind/src/index.js'
+import { importHostPackage, resolveHostRecordModule } from '../../../bind/src/index.js'
 import type { ChatLogIR } from '../../../tavern-format/src/index.js'
 import { memories, store as tavernStore, variables } from '../runtime.js'
 import { tavernDataRoot } from '../dsh-home.js'
@@ -94,29 +94,25 @@ export type BodyRecordWriter = (
   data: unknown,
 ) => unknown
 
-interface SessionHostModule {
-  readonly appendPluginRecord?: unknown
-  readonly pluginRecordOf?: unknown
-}
-
 let recordSeamWarningEmitted = false
 let resolvedRecordWriter: BodyRecordWriter | undefined
 
 /**
  * Resolve the experimental plugin-record seam. Both exports are required for
  * one version-gated API; a miss returns `undefined` and callers answer
- * `host-unsupported`. Successful resolutions are cached, misses are not.
+ * `host-unsupported`. DSH <= 0.2.x exports the seam from `dsh-session`; DSH
+ * 0.3.0 exports it from `dsh-session-store`. Successful resolutions are cached,
+ * misses are not.
  */
 export async function resolveBodyRecordWriter(ctx: BodyWiringContext): Promise<BodyRecordWriter | undefined> {
   if (resolvedRecordWriter !== undefined) return resolvedRecordWriter
 
-  let host: SessionHostModule
-  try {
-    host = await importHostPackage<SessionHostModule>('@deepseek-ai/dsh-session')
-  } catch (error) {
-    warnRecordSeamOnce(ctx, 'dsh-soulmojito body: cannot resolve @deepseek-ai/dsh-session', {
+  const resolution = await resolveHostRecordModule((specifier) => importHostPackage<unknown>(specifier))
+  const host = resolution.module
+  if (host === undefined) {
+    warnRecordSeamOnce(ctx, 'dsh-soulmojito body: cannot resolve the host plugin-record seam', {
       reason: 'host-unsupported',
-      error: errorMessage(error),
+      failures: resolution.failures,
     })
     return undefined
   }
@@ -126,6 +122,7 @@ export async function resolveBodyRecordWriter(ctx: BodyWiringContext): Promise<B
   if (typeof appendRecord !== 'function' || typeof pluginRecordOf !== 'function') {
     warnRecordSeamOnce(ctx, 'dsh-soulmojito body: host has no appendPluginRecord/pluginRecordOf seam', {
       reason: 'host-unsupported',
+      specifier: resolution.specifier,
       appendPluginRecord: typeof appendRecord,
       pluginRecordOf: typeof pluginRecordOf,
     })

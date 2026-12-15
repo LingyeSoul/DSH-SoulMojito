@@ -57,12 +57,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index.js'
 import { handleBodySessionEvent, turnEndRestoreKey } from '../src/agent-tavern/body-wiring.js'
 import { pendingByAgent } from '../src/agent-tavern/body-runtime-core.js'
+import { loadDetachedHostFixture } from '../../bind/tests/host-session-fixture.js'
 
 /** Dependency root (a node_modules directory) of the vendored repo runtime. */
 const REPO_RUNTIME_ROOT = fileURLToPath(new URL('../../../.npm-cache/dsh-runtime/node_modules', import.meta.url))
 const SCOPE = '@deepseek-ai'
 const MODULES = [
   'dsh-session/lib/index.js',
+  'dsh-session-store/lib/index.js',
+  'dsh-session-data/lib/index.js',
+  'dsh-session-data-persisted/lib/index.js',
+  'cordis/lib/index.js',
   'dsh-session-format-v3-to-v4/lib/index.js',
 ] as const
 
@@ -269,13 +274,6 @@ type AssertV4Relationships = (artifact: V4Artifact, knownEventTypes: ReadonlySet
 type AppendPluginRecord = (session: SessionLike, type: string, data: unknown) => number
 type PluginRecordOf = (event: CommittedEvent) => PluginRecordLike | undefined
 
-interface SessionModule {
-  readonly Session: { readonly create: CreateSession }
-  readonly KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string>
-  readonly appendPluginRecord?: AppendPluginRecord
-  readonly pluginRecordOf?: PluginRecordOf
-}
-
 interface SessionFormatModule {
   readonly restoreReleasedV4Artifact: RestoreV4Artifact
   readonly assertReleasedV4Relationships: AssertV4Relationships
@@ -344,16 +342,25 @@ async function probeHost(root: string): Promise<HostProbe> {
   const scope = join(root, SCOPE)
   if (missingModules(scope)) return { host: undefined, failure: undefined }
   try {
-    const session = (await import(pathToFileURL(join(scope, 'dsh-session/lib/index.js')).href)) as SessionModule
+    const fixture = await loadDetachedHostFixture(scope)
     const format = (await import(pathToFileURL(join(scope, 'dsh-session-format-v3-to-v4/lib/index.js')).href)) as SessionFormatModule
-    const appendPluginRecord = typeof session.appendPluginRecord === 'function' ? session.appendPluginRecord : undefined
-    const pluginRecordOf = typeof session.pluginRecordOf === 'function' ? session.pluginRecordOf : undefined
+    const appendRaw = typeof fixture.sessionStore.appendPluginRecord === 'function'
+      ? fixture.sessionStore.appendPluginRecord
+      : fixture.session.appendPluginRecord
+    const recordReadRaw = typeof fixture.sessionStore.pluginRecordOf === 'function'
+      ? fixture.sessionStore.pluginRecordOf
+      : fixture.session.pluginRecordOf
+    const appendPluginRecord = typeof appendRaw === 'function' ? appendRaw as AppendPluginRecord : undefined
+    const pluginRecordOf = typeof recordReadRaw === 'function' ? recordReadRaw as PluginRecordOf : undefined
+    const createSession: CreateSession = (id, seed, header, inheritedEventCount, projections): SessionLike => (
+      fixture.createSession({ id, seed, header, inheritedEventCount, projections }) as unknown as SessionLike
+    )
     return {
       failure: undefined,
       host: {
         root: scope,
-        createSession: session.Session.create.bind(session.Session),
-        knownEventTypes: session.KNOWN_SESSION_EVENT_TYPES,
+        createSession,
+        knownEventTypes: fixture.session.KNOWN_SESSION_EVENT_TYPES,
         restoreV4Artifact: format.restoreReleasedV4Artifact,
         assertV4Relationships: format.assertReleasedV4Relationships,
         appendPluginRecord,

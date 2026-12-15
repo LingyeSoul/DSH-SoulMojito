@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { historyImportAppends, lastImportedTurn, type SessionImportAppend } from '../src/agent-tavern/projector.js'
 import type { ChatLogIR } from '../../../tavern-format/src/index.js'
+import { loadDetachedHostFixture } from '../../bind/tests/host-session-fixture.js'
 
 const RUNTIME_ROOT = new URL('../../../.npm-cache/dsh-runtime/node_modules/@deepseek-ai/', import.meta.url)
 const REQUIRED = [
@@ -34,6 +35,10 @@ const REQUIRED = [
   // 真实恢复校验（seed）在 dsh-session：system/message 的 source 必须恰好是
   // system-prompt，plugin/marker 成员只有这一层会拦（行准入与关系折叠放行）。
   'dsh-session/lib/index.js',
+  'dsh-session-store/lib/index.js',
+  'dsh-session-data/lib/index.js',
+  'dsh-session-data-persisted/lib/index.js',
+  'cordis/lib/index.js',
 ]
 const runtimeAvailable = REQUIRED.every((relative) => existsSync(new URL(relative, RUNTIME_ROOT)))
 
@@ -104,19 +109,19 @@ function liveTurn(turn: number) {
 async function loadHost() {
   const sessionFormat = await import(fileURLToPath(new URL('dsh-session-format-v3-to-v4/lib/index.js', RUNTIME_ROOT)))
   const tokenMeter = await import(fileURLToPath(new URL('dsh-token-meter/lib/types/usage-projection.js', RUNTIME_ROOT)))
-  const dshSession = await import(fileURLToPath(new URL('dsh-session/lib/index.js', RUNTIME_ROOT)))
+  const fixture = await loadDetachedHostFixture(fileURLToPath(RUNTIME_ROOT))
   return {
     assertReleasedV4Relationships: sessionFormat.assertReleasedV4Relationships as (
       artifact: { header: unknown; events: readonly unknown[]; inheritedEventCount: number },
       knownEventTypes: Set<string>,
     ) => void,
-    createSession: dshSession.Session.create.bind(dshSession.Session) as (
+    createSession: (
       id: string,
       seed: readonly unknown[],
       header: unknown,
       inheritedEventCount: number,
       projections: readonly unknown[],
-    ) => unknown,
+    ): unknown => fixture.createSession({ id, seed, header, inheritedEventCount, projections }),
     units: [
       tokenMeter.tokenUsageProjectionDefinition as { key: string; init: () => unknown; apply: (state: unknown, event: unknown) => unknown },
       tokenMeter.contextPressureProjectionDefinition as { key: string; init: () => unknown; apply: (state: unknown, event: unknown) => unknown },
@@ -165,10 +170,10 @@ describe.skipIf(!runtimeAvailable)('AgentTavern history import against the real 
     expect(appends[2]?.type).toBe('system/message')
     expect(appends[2]?.surfaceOp).toBe('append')
 
-    // 真实恢复校验（dsh-session seed）：头必须能直接种进宿主 Session——
+    // 真实恢复校验（host Session seed）：头必须能直接种进宿主 Session——
     // system/message 的 source 必须恰好是 system-prompt。行准入与关系折叠都
     // 放行 plugin source 的头，只有这一层拒绝（修复脚本的原生 observe 门禁
-    // 与之同层），所以这里用真实 Session.create 钉住它。
+    // 与之同层），所以这里用真实 host Session 构造钉住它。
     const seedHeader = { ...HEADER, id: 'session-seed-gate' }
     expect(() => createSession('session-seed-gate', importedEvents, seedHeader, 0, [])).not.toThrow()
     const pluginHead = importedEvents.map((event, index) => (index === 2

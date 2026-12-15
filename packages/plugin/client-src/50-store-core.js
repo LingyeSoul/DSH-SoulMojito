@@ -407,7 +407,7 @@
     // iframe（FrontendFrame）。放在 store core 而不是 84-ui-chat：84 已贴源码
     // 行数预算，这里是两处消息面都能复用的叶子工具。
     function messageBody(text) {
-      return MarkdownText ? h(MarkdownText, { text }) : text
+      return HostMarkdownText ? h(HostMarkdownText, { text }) : text
     }
 
     // 复制正文：优先异步剪贴板；权限被拒或非安全上下文退回隐藏 textarea +

@@ -9450,7 +9450,7 @@ function readBuildInfo() {
 }
 function buildTimeStamp() {
   const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("024b2de") : void 0;
+  const commit = true ? normalizeCommit("b5c59ae") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
@@ -9883,6 +9883,28 @@ function readSessionEvents(session) {
 function sessionEvents(session) {
   return readSessionEvents(session) ?? [];
 }
+var HOST_RECORD_MODULE_SPECIFIERS = [
+  "@deepseek-ai/dsh-session",
+  "@deepseek-ai/dsh-session-store"
+];
+async function resolveHostRecordModule(importer) {
+  const failures = [];
+  for (const specifier of HOST_RECORD_MODULE_SPECIFIERS) {
+    try {
+      const loaded = await importer(specifier);
+      if (isHostRecordModule(loaded) && (typeof loaded.appendPluginRecord === "function" || typeof loaded.pluginRecordOf === "function")) {
+        return { module: loaded, specifier, failures };
+      }
+      failures.push({ specifier, reason: "module exposes neither appendPluginRecord nor pluginRecordOf" });
+    } catch (error) {
+      failures.push({ specifier, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { module: void 0, specifier: void 0, failures };
+}
+function isHostRecordModule(value) {
+  return typeof value === "object" && value !== null;
+}
 var PLUGIN_NAME = "dsh-soulmojito";
 var LEGACY_PLUGIN_NAME = "dsh-tavern";
 var TAVERN_PLUGIN_SOURCE_KIND = `plugin:${PLUGIN_NAME}`;
@@ -9942,7 +9964,20 @@ function anchorCandidates(anchor) {
 // packages/bind/src/ptc.ts
 var PTC_ONLY_SECTION = "tools:ptc-only";
 var TOOLS_SDK_SECTION = "tools:sdk";
-function renderPtcCompleteText(tools, scope, toolSet) {
+var PTC_ONLY_INSTRUCTION = "`run_code` is the only tool you can call directly \u2014 a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.";
+function selectedRootOf(tools, scope) {
+  if (typeof tools?.selectBaseRoot !== "function") return void 0;
+  try {
+    return tools.selectBaseRoot(scope);
+  } catch {
+    return void 0;
+  }
+}
+function isPtcRootRegistry(value) {
+  const registry = value;
+  return typeof registry?.declaredBy === "function" && typeof registry?.renderSdk === "function";
+}
+function renderPtcCompleteText(tools, scope, toolSet, toolStep = void 0) {
   const presentation = tools;
   if (typeof presentation?.modeFor === "function" && presentation.modeFor(scope) === "ptc") {
     const only = renderPresentationSection(presentation.collapseSection?.(), scope);
@@ -9966,6 +10001,18 @@ function renderPtcCompleteText(tools, scope, toolSet) {
     return [
       renderExecutorSection(only, definitions),
       renderExecutorSection(sdk, definitions)
+    ].filter((text) => text.length > 0).join("\n\n");
+  }
+  const rootTools = tools;
+  if (typeof rootTools?.selectBaseRoot === "function") {
+    if (toolStep === void 0 || toolStep === null) return "";
+    const registry = selectedRootOf(rootTools, scope);
+    if (!isPtcRootRegistry(registry)) return "";
+    if (registry?.declaredBy?.(toolStep) !== true) return "";
+    const sdk = registry.renderSdk?.(toolStep);
+    return [
+      PTC_ONLY_INSTRUCTION,
+      typeof sdk === "string" ? sdk : ""
     ].filter((text) => text.length > 0).join("\n\n");
   }
   return "";
@@ -13307,13 +13354,8 @@ function newJournalId() {
   return randomUUID3();
 }
 async function resolveWriteJournalWriter() {
-  let host;
-  try {
-    host = await importHostPackage("@deepseek-ai/dsh-session");
-  } catch {
-    return void 0;
-  }
-  const append = host.appendPluginRecord;
+  const resolution = await resolveHostRecordModule((specifier) => importHostPackage(specifier));
+  const append = resolution.module?.appendPluginRecord;
   if (typeof append !== "function") return void 0;
   const appendRecord = append;
   return (session, type, data) => appendRecord(session, type, data);
@@ -15066,6 +15108,7 @@ var KERNEL = [
 ].join("\n");
 var AGENT_KERNEL_TEXT = hostPromptSafe(KERNEL);
 var AGENT_PROMPT_SECTION = "dsh-soulmojito:agent-prompt";
+var lastToolStepByAgent = /* @__PURE__ */ new WeakMap();
 registerAgentPromptPart({
   name: "dsh-soulmojito:agent-kernel",
   order: -80,
@@ -15103,11 +15146,17 @@ function apply(ctx) {
     // The complete section drops every other system section, including the
     // tools:sdk / tools:ptc-only registrations that PTC presentation owns.
     // Mirror both into the complete text when the effective scope mode is PTC.
-    text: (assembly) => agentSystemPromptTextOf(
-      assembly?.agent?.id,
-      agentPresetIdOf(assembly?.agent),
-      renderPtcCompleteText(ctx.tools, assembly?.scope, assembly?.toolSet)
-    )
+    text: (assembly) => {
+      const hostAgent = assembly?.agent;
+      if (hostAgent !== void 0 && typeof hostAgent === "object" && assembly?.toolStep !== void 0) {
+        lastToolStepByAgent.set(hostAgent, assembly.toolStep);
+      }
+      return agentSystemPromptTextOf(
+        assembly?.agent?.id,
+        agentPresetIdOf(assembly?.agent),
+        renderPtcCompleteText(ctx.tools, assembly?.scope, assembly?.toolSet, assembly?.toolStep)
+      );
+    }
   });
   void preheatAgentProjections();
   ctx.systemPrompt?.context?.({
@@ -15139,7 +15188,12 @@ function apply(ctx) {
       agentPresetIdOf(payload?.agent),
       resolved,
       ctx.logger,
-      () => renderPtcCompleteText(ctx.tools, payload?.agent, void 0)
+      () => renderPtcCompleteText(
+        ctx.tools,
+        payload?.agent,
+        void 0,
+        payload?.agent === void 0 ? void 0 : lastToolStepByAgent.get(payload.agent)
+      )
     );
     return resolved;
   });

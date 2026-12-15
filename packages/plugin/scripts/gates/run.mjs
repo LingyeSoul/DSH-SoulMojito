@@ -1628,20 +1628,31 @@ const PRIMITIVES_PACKAGE = '@deepseek-ai/dsh-client-ui-primitives'
  * DSH 0.2.1-rc.2 stopped installing @deepseek-ai/dsh-client-ui-primitives as a
  * resolvable package: the module now ships only inside the web frontend bundle
  * and reaches client modules through __ModuleLoader__'s built-in module table.
- * Read the package when it exists (0.2.0 installs, future re-ships), otherwise
- * decode the same table from the frontend asset that the browser will actually
- * load — never skip the parity check just because the package moved.
+ * DSH 0.3.0 ships the package again, but its root entry (`lib/index.js`) is the
+ * host plugin stub (`apply` only); the browser-facing primitive namespace is
+ * the module-loader client entry (`lib/client.js`). Read the client entry when
+ * present, otherwise an old ESM package entry, otherwise decode the frontend
+ * asset that the browser will actually load — never skip the parity check just
+ * because the package moved.
  */
 function hostPrimitiveExports() {
   const root = locateOfficialDependencyRoot()
   if (root === null) return null
-  const entry = [
-    join(root, PRIMITIVES_PACKAGE, 'lib', 'index.js'),
-    join(root, '@deepseek-ai', 'dsh', 'node_modules', PRIMITIVES_PACKAGE, 'lib', 'index.js'),
-  ].find((candidate) => existsSync(candidate))
-  if (entry !== undefined) {
-    const names = exportNamesOf(readFileSync(entry, 'utf8'))
-    if (names.size > 0) return names
+  const packageRoots = [
+    join(root, PRIMITIVES_PACKAGE),
+    join(root, '@deepseek-ai', 'dsh', 'node_modules', PRIMITIVES_PACKAGE),
+  ]
+  for (const packageRoot of packageRoots) {
+    const clientEntry = join(packageRoot, 'lib', 'client.js')
+    if (existsSync(clientEntry)) {
+      const names = clientModuleExportsOf(readFileSync(clientEntry, 'utf8'))
+      if (names.size > 0) return names
+    }
+    const entry = join(packageRoot, 'lib', 'index.js')
+    if (existsSync(entry)) {
+      const names = exportNamesOf(readFileSync(entry, 'utf8'))
+      if (names.size > 0 && !(names.size === 1 && names.has('apply'))) return names
+    }
   }
   return frontendPrimitiveExports(root)
 }
@@ -1655,6 +1666,13 @@ function exportNamesOf(text) {
       if (name) names.add(name)
     }
   }
+  return names
+}
+
+/** Parse the `exports.<name>=` assignments of a __ModuleLoader__ client bundle. */
+function clientModuleExportsOf(text) {
+  const names = new Set()
+  for (const match of text.matchAll(/(?:^|[;}])exports\.([A-Za-z_$][\w$]*)=/g)) names.add(match[1])
   return names
 }
 

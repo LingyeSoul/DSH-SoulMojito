@@ -320,7 +320,7 @@ async function bindReply(
         : {}),
     }
   })
-  invalidateImToolBindingCache()
+  await invalidateImToolBindingCache()
   if (denied) {
     deps.log?.note('warn', `denied IM command /bind from ${input.alias}: the access policy changed before the write`)
     return IM_COMMAND_DENIED
@@ -419,7 +419,7 @@ async function unbindReply(deps: ImCommandDeps, input: ImCommandInput): Promise<
     })
   }
   deps.forgetPendingPeer?.(input.peerKey)
-  invalidateImToolBindingCache()
+  await invalidateImToolBindingCache()
   deps.log?.note('info', `unbound ${input.alias} by /unbind`)
   return IM_COMMAND_UNBOUND_OK
 }
