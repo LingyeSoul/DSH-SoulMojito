@@ -154,6 +154,32 @@ describe('tavern panel navigation shell layout', () => {
     expect(source).toContain("className: 'dt-panel-expand'")
   })
 
+  it('outranks the host Modal default dialog rule regardless of stylesheet order', () => {
+    // Host Modal.module.css ships a single-class dialog rule with
+    // width:min(380px,100%), padding:0 0 24px and gap:20px. A bare .dt-* selector
+    // ties on specificity and collapses the panel whenever the host sheet lands
+    // after the plugin style tag (2026-12-19 screenshot report: 380px panel with a
+    // one-character-wide main column). The dialog role selector adds one class-level
+    // specificity point so every custom dialog keeps its width, height, padding and gap.
+    const dialogClasses = [
+      'dt-panel-modal',
+      'dt-editor-modal',
+      'dt-novel-modal',
+      'dt-persona-editor',
+      'dt-asset-modal',
+      'dt-greeting-modal',
+    ]
+    for (const className of dialogClasses) {
+      expect(source).toContain(`[role="dialog"].${className}{`)
+      const bareRuleWithSizing = new RegExp(`(?<!\\[role="dialog"\\])\\.${className}\\{[^}]*width:`)
+      expect(bareRuleWithSizing.test(source)).toBe(false)
+    }
+    expect(source).toContain('[role="dialog"].dt-panel-modal{border-radius:14px;box-shadow:')
+    expect(source).toContain('@media(max-width:700px){[role="dialog"].dt-editor-modal{width:calc(100vw - 24px);height:calc(100vh - 24px)}')
+    // Negative sample: a bare panel modal width rule must not satisfy the guard.
+    expect(' .dt-panel-modal{width:min(1080px'.includes('[role="dialog"].dt-panel-modal{')).toBe(false)
+  })
+
   it('filters sections by labels, ids, groups and bilingual aliases', () => {
     // The search haystack folds in the section id, the current-locale label,
     // the group name and bilingual product aliases. Empty results announce

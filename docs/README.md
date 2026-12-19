@@ -102,6 +102,7 @@
 - [`2026-11-20-dsh-022-rc5-verification-runtime.md`](../decisions/2026-11-20-dsh-022-rc5-verification-runtime.md) — 验证 runtime 升级到 DSH 0.2.2-rc.5：宿主 API seam 审计、全量基线复核与空洞测试修复
 - [`2026-11-20-batch-session-append.md`](../decisions/2026-11-20-batch-session-append.md) — 采用 rc.5 批量 `Session.append(inputs[])`：bind 能力探测、历史导入原子提交与老宿主逐条回落
 - [`2026-12-15-dsh-030-rc2-verification-runtime.md`](../decisions/2026-12-15-dsh-030-rc2-verification-runtime.md) — 全局与验证 runtime 升级到 DSH 0.3.0-rc.2：`dsh-session-store` 拆分、PTC root registry、工具可见性与压缩/客户端宿主 seam 适配
+- [`2026-12-19-dsh-030-rc4-verification-runtime.md`](../decisions/2026-12-19-dsh-030-rc4-verification-runtime.md) — 全局与验证 runtime 升级到 DSH 0.3.0-rc.4：增量宿主 API diff、PTC native root 与工具/restrict 真机探针、全量基线复核
 
 ### AgentTavern 与预设投影
 
@@ -227,6 +228,7 @@
 - [`2026-11-18-panel-manual.md`](../decisions/2026-11-18-panel-manual.md) — 面板「使用手册」分区：新手引导、ST 九维对照、功能地图与边界 FAQ
 - [`2026-12-02-panel-navigation-search-ux.md`](../decisions/2026-12-02-panel-navigation-search-ux.md) — 面板导航深度改进：别名搜索与键盘闭环、活动项显影、渲染序键盘导航、移动端分区目录、能力原因本地化
 - [`2026-12-02-sidebar-single-scroll.md`](../decisions/2026-12-02-sidebar-single-scroll.md) — 侧栏去嵌套滚动：插槽挂到原生列表前、宿主 scrollport 独占滚动、分区 preview/展开全部、面板聊天分区交给面板 body
+- [`2026-12-19-panel-modal-host-width-cascade.md`](../decisions/2026-12-19-panel-modal-host-width-cascade.md) — 管理面板被宿主 Modal 默认宽度压窄：自定义弹窗选择器提升到 `[role="dialog"]` 权重，覆盖全部同源弹窗
 
 ### Mod 扩展
 
