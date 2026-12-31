@@ -103,6 +103,7 @@
 - [`2026-11-20-batch-session-append.md`](../decisions/2026-11-20-batch-session-append.md) — 采用 rc.5 批量 `Session.append(inputs[])`：bind 能力探测、历史导入原子提交与老宿主逐条回落
 - [`2026-12-15-dsh-030-rc2-verification-runtime.md`](../decisions/2026-12-15-dsh-030-rc2-verification-runtime.md) — 全局与验证 runtime 升级到 DSH 0.3.0-rc.2：`dsh-session-store` 拆分、PTC root registry、工具可见性与压缩/客户端宿主 seam 适配
 - [`2026-12-19-dsh-030-rc4-verification-runtime.md`](../decisions/2026-12-19-dsh-030-rc4-verification-runtime.md) — 全局与验证 runtime 升级到 DSH 0.3.0-rc.4：增量宿主 API diff、PTC native root 与工具/restrict 真机探针、全量基线复核
+- [`2026-12-31-dsh-040-rc2-verification-runtime.md`](../decisions/2026-12-31-dsh-040-rc2-verification-runtime.md) — 全局与验证 runtime 升级到 DSH 0.4.0-rc.2：移除 workflow/Ralph 预设行、同步压缩配置键集、PTC/tools/压缩真机探针与全量基线复核
 
 ### AgentTavern 与预设投影
 

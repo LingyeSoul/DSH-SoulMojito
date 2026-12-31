@@ -34,8 +34,6 @@ describe('AgentTavernIM Native preset composition', () => {
       "'@deepseek-ai/dsh-command-goal'",
       "'@deepseek-ai/dsh-tool-goal'",
       "'@deepseek-ai/dsh-tool-subagent'",
-      "'@deepseek-ai/dsh-workflow-ptc'",
-      "'@deepseek-ai/dsh-tool-workflow'",
       "'@deepseek-ai/dsh-tool-ask-user'",
       "'@deepseek-ai/dsh-tool-todo'",
       "'@deepseek-ai/dsh-tool-web'",

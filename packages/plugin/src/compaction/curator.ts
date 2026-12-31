@@ -105,11 +105,13 @@ interface HostLlmModule {
 }
 
 /** 宿主 dsh-compaction-basic 的 basic 配置键集；curator 行配置整体透传该契约。 */
-const BASIC_CONFIG_KEYS = new Set([
-  'thresholdRatio', 'retainRatio', 'retainTokens',
-  'summarizationProvider', 'summarizationModel', 'maxTokens',
-  'compactionRetries', 'maxOverflowRetries', 'modelPolicies', 'auto',
-])
+const BASIC_CONFIG_KEYS: Readonly<Record<string, true>> = {
+  thresholdRatio: true, headroomTokens: true, retainTail: true, retainRatio: true, retainTokens: true,
+  quoteRatio: true, quoteTokens: true, quoteBeforeSummary: true, includeFailedToolCalls: true,
+  summarizationProvider: true, summarizationModel: true, maxTokens: true, minSummaryTokens: true,
+  maxSummaryOmissions: true, summaryToolResultLimits: true, maxPressureFailures: true,
+  maxOverflowRetries: true, modelPolicies: true, auto: true,
+}
 
 /** 未锚定告警去重集上限：键含 sessionId，长寿命宿主下不设限会无界增长；
  * 满即整体清空，活跃会话至多重新告警一次。 */
@@ -209,7 +211,7 @@ export default TavernCompactionCurator
 /** 行配置只保留宿主 basic 契约键；curator 键单独读取。basic 自身的
  * resolveConfig 会对透传键做 fail-closed 校验，与直接挂载 basic 等价。 */
 function basicConfigOnly(config: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(config).filter(([key]) => BASIC_CONFIG_KEYS.has(key)))
+  return Object.fromEntries(Object.entries(config).filter(([key]) => Object.hasOwn(BASIC_CONFIG_KEYS, key)))
 }
 
 function readCuratorOptions(config: Record<string, unknown>): CuratorOptions {

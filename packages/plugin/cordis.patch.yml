@@ -52,7 +52,7 @@
 
     # 行为设置 `imNativeAgentMode` 的目标预设：AgentTavernIM 的完整原生
     # Agent 工具面。下面的工具行取自 dsh-web-app/presets/standard.patch.yml
-    # （DSH 0.2.2 线，2026-11-10 对齐）；persona / agent-instructions /
+    # （DSH 0.4.0-rc.2 线，2026-12-31 对齐）；persona / agent-instructions /
     # time-context 是纯 prompt section，会被 AgentTavern 的 complete 段丢弃，
     # 故不重复声明；compaction 继续由 profile 级 tavern-compaction 提供，保留
     # RP 检查点摘要。新增标准工具行时同步这里，否则「原生全能力」会悄悄缺件。
@@ -102,32 +102,20 @@
             name: '@deepseek-ai/dsh-command-goal'
           - id: tool-goal
             name: '@deepseek-ai/dsh-tool-goal'
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -182,8 +170,8 @@
         plugins:
           - id: dsh-card-workbench
             name: 'dsh-soulmojito/card-workbench'
-          # 工具行与 preset-agent-tavern-im-native 同款（DSH 0.2.2 线，
-          # 2026-11-10 对齐）；行为设置 cardWorkbenchNativeAgentMode 选中本预设。
+          # 工具行与 preset-agent-tavern-im-native 同款（DSH 0.4.0-rc.2 线，
+          # 2026-12-31 对齐）；行为设置 cardWorkbenchNativeAgentMode 选中本预设。
           # file 工具只声明一行 tool-fs（默认 read/write/edit），不再重复
           # card-workbench 的只读文件行。
           - id: tool-bash
@@ -210,32 +198,20 @@
             name: '@deepseek-ai/dsh-command-goal'
           - id: tool-goal
             name: '@deepseek-ai/dsh-tool-goal'
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

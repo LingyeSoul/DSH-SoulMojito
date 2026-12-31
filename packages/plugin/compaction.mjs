@@ -4513,18 +4513,27 @@ function mergeSummarizerTarget(layers) {
 
 // packages/plugin/src/compaction/curator.ts
 var name = "dsh-soulmojito/compaction";
-var BASIC_CONFIG_KEYS = /* @__PURE__ */ new Set([
-  "thresholdRatio",
-  "retainRatio",
-  "retainTokens",
-  "summarizationProvider",
-  "summarizationModel",
-  "maxTokens",
-  "compactionRetries",
-  "maxOverflowRetries",
-  "modelPolicies",
-  "auto"
-]);
+var BASIC_CONFIG_KEYS = {
+  thresholdRatio: true,
+  headroomTokens: true,
+  retainTail: true,
+  retainRatio: true,
+  retainTokens: true,
+  quoteRatio: true,
+  quoteTokens: true,
+  quoteBeforeSummary: true,
+  includeFailedToolCalls: true,
+  summarizationProvider: true,
+  summarizationModel: true,
+  maxTokens: true,
+  minSummaryTokens: true,
+  maxSummaryOmissions: true,
+  summaryToolResultLimits: true,
+  maxPressureFailures: true,
+  maxOverflowRetries: true,
+  modelPolicies: true,
+  auto: true
+};
 var UNANCHORED_WARN_DEDUP_LIMIT = 1024;
 var { BasicCompactionEngine } = await importHostPackage("@deepseek-ai/dsh-compaction-basic");
 var { BlockAssembler, createUserMessage, contentHasImage, LlmError } = await importHostPackage("@deepseek-ai/dsh-llm");
@@ -4605,7 +4614,7 @@ var TavernCompactionCurator = class extends BasicCompactionEngine {
 };
 var curator_default = TavernCompactionCurator;
 function basicConfigOnly(config) {
-  return Object.fromEntries(Object.entries(config).filter(([key]) => BASIC_CONFIG_KEYS.has(key)));
+  return Object.fromEntries(Object.entries(config).filter(([key]) => Object.hasOwn(BASIC_CONFIG_KEYS, key)));
 }
 function readCuratorOptions(config) {
   const { curator } = splitCuratorConfig(config);

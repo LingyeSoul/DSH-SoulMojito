@@ -11568,8 +11568,8 @@ function readBuildInfo() {
   return { version, commit };
 }
 function buildTimeStamp() {
-  const version = true ? "0.8.1".trim() : "";
-  const commit = true ? normalizeCommit("02b43ca") : void 0;
+  const version = true ? "0.8.2".trim() : "";
+  const commit = true ? normalizeCommit("9173fbe") : void 0;
   return { version, commit: commit ?? "" };
 }
 function resolveTavernCommit(buildFallback) {
